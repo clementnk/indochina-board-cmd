@@ -28,10 +28,10 @@ passed its checks by luck. The fix:
 * 35 new templates, so there are now 58 per era, more than the 48 that 12 months × 4 slots can consume;
 * a fallback loop that always reaches 2 announcements.
 
-**Not deleted:** `data/logs/ollama_serve.log` and `ollama_serve.out.log`. A running `ollama serve` process holds
-them open (PID 14160, `D:\Ollama\ollama.exe`, started 2026-12-11 09:56), probably started by the old WAR_ROOM
-launcher. I did not stop it because other projects (Clementine) may use it. `data/` is git-ignored. Stop Ollama,
-then delete `data/` by hand if you want it gone.
+**Ollama removed from the laptop (2026-12-11, at the user's request).** The server was stopped and Ollama 0.40.21
+was uninstalled with its own uninstaller (`D:\Ollama`). The gemma4:e4b weights in
+`clementine-5d26\data\ollama_models` (6.1 GB), the `OLLAMA_*` user environment variables, the PATH entry and
+the Start Menu shortcuts are gone too. The leftover `data/` folder in this repo was then deleted.
 
 ## 2. Verified state (what was actually run)
 
