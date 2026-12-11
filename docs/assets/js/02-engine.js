@@ -1,0 +1,1598 @@
+// INDOCHINA-2025 // BOARD_CMD — 02-engine.js
+// Monthly dice-allocation strategy board game engine (1945-09 → 2025-12), 100% client-side.
+//
+// One turn = one month. At the start of every month the player's dice pool is rolled (default 5 d6, each die with a
+// unique die_id and a value 1..6). The player commits any, all or none of the dice to five theater sections. Each
+// committed die adds 4% per pip to that section's positive-outcome probability, plus multi-die synergy, capped at
+// 95%. END TURN resolves every section, runs the theater dynamics (rival pressure, attrition, drift, status machine,
+// historical anchors, black swans), updates the 11-axis radar and the chart series, writes 2–4 templated
+// announcements, advances the calendar by one month and rolls a fresh pool.
+//
+// Determinism: every draw goes through rngFor(seed, turn, salt) (string-seeded sfc32). Same seed + same
+// allocations = same game. The Game class persists to localStorage (or any {get,set,remove} adapter).
+(function (root) {
+  'use strict';
+  const BC = root.BC = root.BC || {};
+  const TB = BC.templates;
+
+  // ============================================================================================ seeded RNG
+  function hashSeed(str) {
+    let h1 = 1779033703, h2 = 3144134277, h3 = 1013904242, h4 = 2773480762;
+    for (let i = 0; i < str.length; i++) {
+      const k = str.charCodeAt(i);
+      h1 = h2 ^ Math.imul(h1 ^ k, 597399067);
+      h2 = h3 ^ Math.imul(h2 ^ k, 2869860233);
+      h3 = h4 ^ Math.imul(h3 ^ k, 951274213);
+      h4 = h1 ^ Math.imul(h4 ^ k, 2716044179);
+    }
+    h1 = Math.imul(h3 ^ (h1 >>> 18), 597399067);
+    h2 = Math.imul(h4 ^ (h2 >>> 22), 2869860233);
+    h3 = Math.imul(h1 ^ (h3 >>> 17), 951274213);
+    h4 = Math.imul(h2 ^ (h4 >>> 19), 2716044179);
+    return [(h1 ^ h2 ^ h3 ^ h4) >>> 0, (h2 ^ h1) >>> 0, (h3 ^ h1) >>> 0, (h4 ^ h1) >>> 0];
+  }
+
+  class Rng {
+    constructor(seedString) {
+      [this.a, this.b, this.c, this.d] = hashSeed(String(seedString));
+      for (let i = 0; i < 12; i++) this.next();
+    }
+    next() {
+      this.a >>>= 0; this.b >>>= 0; this.c >>>= 0; this.d >>>= 0;
+      let t = (this.a + this.b) | 0;
+      this.a = this.b ^ (this.b >>> 9);
+      this.b = (this.c + (this.c << 3)) | 0;
+      this.c = (this.c << 21) | (this.c >>> 11);
+      this.d = (this.d + 1) | 0;
+      t = (t + this.d) | 0;
+      this.c = (this.c + t) | 0;
+      return (t >>> 0) / 4294967296;
+    }
+    random() { return this.next(); }
+    randrange(n) { return Math.floor(this.next() * n); }
+    randint(lo, hi) { return lo + Math.floor(this.next() * (hi - lo + 1)); }
+    uniform(lo, hi) { return lo + (hi - lo) * this.next(); }
+  }
+
+  const rngFor = (seed, turn, salt) => new Rng(`${seed}:${turn}:${salt}`);
+
+  // ============================================================================================ calendar
+  const START_YEAR = 1945, START_MONTH = 9, END_YEAR = 2025, END_MONTH = 12;
+  const TOTAL_MONTHS = (END_YEAR - START_YEAR) * 12 + (END_MONTH - START_MONTH) + 1; // 964 calendar months
+  const LAST_TURN = TOTAL_MONTHS - 1;
+  const NO_REPEAT_MONTHS = TB.NO_REPEAT_MONTHS;
+
+  function turnToYm(turn) {
+    const total = START_YEAR * 12 + (START_MONTH - 1) + Number(turn);
+    return [Math.floor(total / 12), (total % 12) + 1];
+  }
+  function ymStr(turn) {
+    const [y, m] = turnToYm(turn);
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}`;
+  }
+  const turnOf = (year, month) => (year * 12 + month - 1) - (START_YEAR * 12 + START_MONTH - 1);
+  const eraOfYear = (year) => (year <= 1954 ? 'I' : year <= 1975 ? 'II' : 'III');
+  const ymGte = (y, m, y2, m2) => y > y2 || (y === y2 && m >= m2);
+
+  const ERA_INFO = {
+    I: { label: 'ERA I', title: 'First Indochina War', span: '1945–1954' },
+    II: { label: 'ERA II', title: 'Cold War Escalation', span: '1955–1975' },
+    III: { label: 'ERA III', title: 'Reconstruction & Modern Geopolitics', span: '1976–2025' },
+  };
+
+  // ============================================================================================ sections & odds
+  const SECTIONS = ['MILITARY', 'LOGISTICS', 'DIPLOMACY', 'COVERT', 'ECONOMY'];
+  const SECTION_INFO = {
+    war: {
+      MILITARY: { label: 'MILITARY', title: 'Frontline Operations / Defense Posture', icon: '⚔' },
+      LOGISTICS: { label: 'LOGISTICS', title: 'Convoys, Trails & Supply Lines', icon: '⛟' },
+      DIPLOMACY: { label: 'DIPLOMACY', title: 'Treaties, Foreign Aid & Blocs', icon: '✉' },
+      COVERT: { label: 'COVERT', title: 'SIGINT, Sabotage & Counter-Intel', icon: '◉' },
+      ECONOMY: { label: 'ECONOMY', title: 'Industry, Agrarian Output & Stability', icon: '⚙' },
+    },
+    III: {
+      MILITARY: { label: 'TECH & INFRA', title: 'Tech & Infrastructure / Defense Industry', icon: '⚡' },
+      LOGISTICS: { label: 'TRADE', title: 'Trade & Supply Chains', icon: '⚓' },
+      DIPLOMACY: { label: 'DIPLOMACY', title: 'Regional Diplomacy & Maritime Security', icon: '✉' },
+      COVERT: { label: 'STABILITY', title: 'Domestic Stability & Counter-Intel', icon: '◉' },
+      ECONOMY: { label: 'GDP GROWTH', title: 'Industrial & GDP Growth', icon: '⚙' },
+    },
+  };
+
+  const BASE_MIN = 35, BASE_MAX = 50, PIP_BONUS = 4, ODDS_CAP = 95;
+  const SYNERGY_PER_EXTRA_DIE = 3, DOUBLES_BONUS = 5, HIGH_PAIR_BONUS = 4; // high pair: top two dice sum to 11+
+  const RESERVE_EXHAUSTION_RELIEF = 0.35, RESERVE_VOLATILITY_RELIEF = 0.15;
+  const MIN_DICE = 3, MAX_DICE = 8, DEFAULT_DICE = 5, MAX_FAST_SIM_MONTHS = 120;
+  const ODDS_RULES = {
+    base_range: [BASE_MIN, BASE_MAX], per_pip: PIP_BONUS, cap: ODDS_CAP,
+    synergy_per_extra_die: SYNERGY_PER_EXTRA_DIE, doubles: DOUBLES_BONUS, high_pair: HIGH_PAIR_BONUS,
+    reserve: { exhaustion: RESERVE_EXHAUSTION_RELIEF, volatility: RESERVE_VOLATILITY_RELIEF },
+  };
+
+  /** Positive-outcome probability for a section given its base % and the pip values of the dice committed. */
+  function sectionOdds(base, values) {
+    const vals = values.map(Number).sort((a, b) => b - a);
+    const pips = vals.reduce((a, b) => a + b, 0);
+    let synergy = 0;
+    if (vals.length >= 2) {
+      synergy += SYNERGY_PER_EXTRA_DIE * (vals.length - 1);
+      if (new Set(vals).size < vals.length) synergy += DOUBLES_BONUS;
+      if (vals[0] + vals[1] >= 11) synergy += HIGH_PAIR_BONUS;
+    }
+    const raw = base + PIP_BONUS * pips + synergy;
+    return { base, boosted: Math.min(ODDS_CAP, raw), raw, pips, dice: vals.length, synergy, capped: raw > ODDS_CAP };
+  }
+
+  // ============================================================================================ labels
+  const STATUS_LABELS = {
+    august_revolution: 'August Revolution & Allied occupation',
+    first_indochina_war: 'First Indochina War',
+    ceasefire_talks: 'Ceasefire talks',
+    armistice_interlude: 'Armistice interlude',
+    cold_peace: 'Cold peace between two zones',
+    southern_insurgency: 'Southern insurgency',
+    superpower_escalation: 'Superpower escalation',
+    negotiated_drawdown: 'Negotiated drawdown',
+    final_offensive: 'Final offensive',
+    neutral_peace: 'Neutral confederation',
+    consolidation: 'Northern consolidation',
+    southern_resistance: 'Southern resistance war',
+    northern_insurgency: 'Northern insurgency',
+    revolutionary_resurgence: 'Revolutionary resurgence',
+    insurgency_contained: 'Insurgency contained',
+    reconstruction: 'Post-war reconstruction',
+    market_reform: 'Market reform',
+    global_integration: 'Global integration',
+    border_war: 'Border war interlude',
+    divided_cold_peace: 'Divided cold peace',
+  };
+  const STRUCTURE_LABELS = {
+    colonial: 'Contested colony (French Union vs. Viet Minh)',
+    partition: 'Partitioned into two states',
+    unified_north: 'Unified under the northern/revolutionary state',
+    unified_south: 'Unified under the southern/Western-aligned state',
+    confederation: 'Neutral confederation of two zones',
+  };
+  const STATUS_INTENSITY = {
+    august_revolution: 0.35, first_indochina_war: 0.75, ceasefire_talks: 0.40, armistice_interlude: 0.08,
+    cold_peace: 0.14, southern_insurgency: 0.50, superpower_escalation: 0.90, negotiated_drawdown: 0.55,
+    final_offensive: 0.85, neutral_peace: 0.06, consolidation: 0.15, southern_resistance: 0.45,
+    northern_insurgency: 0.50, revolutionary_resurgence: 0.70, insurgency_contained: 0.18,
+    reconstruction: 0.08, market_reform: 0.05, global_integration: 0.03, border_war: 0.55,
+    divided_cold_peace: 0.12,
+  };
+  const WAR_STATUSES = new Set(['first_indochina_war', 'southern_insurgency', 'superpower_escalation',
+    'negotiated_drawdown', 'final_offensive', 'southern_resistance', 'northern_insurgency',
+    'revolutionary_resurgence', 'border_war']);
+  const LINE_SHARE = { 13: 68, 16: 56, 17: 50, 18: 42 };
+  const DEV_KEYS = ['gdp', 'trade', 'maritime', 'stability', 'tech'];
+
+  const RADAR_AXES = [
+    'Guerrilla Warfare', 'Conventional Armor/Air', 'Jungle & Trail Logistics', 'Diplomacy', 'SIGINT & Espionage',
+    'Industrial Output', 'Agrarian Resilience', 'Naval/Maritime', 'Ideological Cohesion', 'Foreign Aid Leverage',
+    'Modern Tech/Cyber',
+  ];
+  const RADAR_SHORT = ['GUER', 'CONV', 'LOGI', 'DIPL', 'SIGI', 'INDU', 'AGRA', 'NAVL', 'COHE', 'AID', 'TECH'];
+  const PARTNERS = {
+    I: { north: ['Beijing', 'Moscow', 'New Delhi'], south: ['Washington', 'London', 'Paris'] },
+    II: { north: ['Moscow', 'Beijing', 'Stockholm', 'New Delhi'], south: ['Washington', 'Canberra', 'Seoul', 'Paris'] },
+  };
+
+  // ============================================================================================ helpers
+  const clamp = (v, lo = 0, hi = 100) => (v < lo ? lo : v > hi ? hi : v);
+  const r = (v, nd = 2) => { const f = 10 ** nd; return Math.round(Number(v) * f) / f; };
+  const other = (side) => (side === 'north' ? 'south' : 'north');
+  const pick = (arr, rng) => arr[rng.randrange(arr.length)];
+
+  /** Soft-bounded change on a 0..100 metric: gains shrink near 100, losses shrink near 0. */
+  function bump(value, delta) {
+    let d = delta;
+    if (d > 0) d *= Math.min(1, Math.max(0.1, (100 - value) / 60));
+    else if (d < 0) d *= Math.min(1, Math.max(0.1, value / 40));
+    return clamp(value + d);
+  }
+  function gravity(year, peak, span = 4) {
+    if (peak === null || peak === undefined) return 1;
+    return 0.25 + 1.75 * Math.exp(-(((year - peak) / span) ** 2));
+  }
+
+  // ============================================================================================ state helpers
+  const isUnified = (s) => s.structure === 'unified_north' || s.structure === 'unified_south';
+
+  /** Player's control %: territorial share in the war eras, sovereign control of the unified state in Era III. */
+  function control(s) {
+    if (s.era === 'III' && isUnified(s)) return s.sovereignty;
+    return s.side === 'north' ? s.north_share : 100 - s.north_share;
+  }
+  function playerBloc(s) {
+    if (s.era === 'III' && isUnified(s)) return s.structure === 'unified_north' ? 'north' : 'south';
+    return s.side;
+  }
+  const controlOfBloc = (s, bloc) => (bloc === 'north' ? s.north_share : 100 - s.north_share);
+
+  function factions(s, year) {
+    const { era, structure, side } = s;
+    const us = Boolean(s.flags.us_intervention);
+    let north, south;
+    if (era === 'I') {
+      north = ['the Viet Minh', "the People's Army", 'the Viet Minh command'];
+      south = ['the French Union', 'the French High Command', 'the Expeditionary Force'];
+      if (year >= 1949) south.push('the State of Vietnam');
+    } else if (era === 'II') {
+      if (structure === 'unified_north') {
+        north = ['the unified DRV', 'Hanoi', "the People's Army"];
+        south = ['the southern resistance', 'the exile government'];
+      } else if (structure === 'unified_south') {
+        north = ['the revolutionary underground', 'the northern insurgency', 'the Viet Minh remnant'];
+        south = ['the State of Vietnam', 'Saigon', 'the National Army'];
+      } else if (structure === 'confederation') {
+        north = ['the northern zone', 'Hanoi'];
+        south = ['the southern zone', 'Saigon'];
+      } else {
+        north = ['the DRV', "the People's Army", 'Hanoi'];
+        if (year >= 1960) north.push('the NLF');
+        south = ['the RVN', 'the ARVN', 'Saigon'];
+      }
+      if (us) south.push('the US-led coalition');
+    } else {
+      const rivals = ['Beijing', 'a rival export hub', 'the competing regional bloc'];
+      if (structure === 'unified_north') {
+        const mine = ['Vietnam', 'Hanoi', 'the Socialist Republic'];
+        return { player: mine, rival: rivals, north: mine, south: rivals };
+      }
+      if (structure === 'unified_south') {
+        const mine = ['Vietnam', 'Saigon', 'the Republic of Vietnam'];
+        return { player: mine, rival: rivals, north: rivals, south: mine };
+      }
+      north = ['the Northern Republic', 'Hanoi'];
+      south = ['the Southern Republic', 'Saigon'];
+      if (side === 'north') return { player: north, rival: [...south, 'Beijing'], north, south };
+      return { player: south, rival: [...north, 'Beijing'], north, south };
+    }
+    return side === 'north'
+      ? { player: north, rival: south, north, south }
+      : { player: south, rival: north, north, south };
+  }
+
+  /** Era- and state-dependent base probability, always inside 35–50%. */
+  function sectionBase(s, section) {
+    const { m, dev } = s;
+    const ref = s.era === 'III'
+      ? { MILITARY: dev.tech, LOGISTICS: dev.trade, DIPLOMACY: m.diplomacy, COVERT: dev.stability, ECONOMY: m.economy }[section]
+      : { MILITARY: m.logistics, LOGISTICS: m.economy, DIPLOMACY: m.diplomacy, COVERT: 100 - m.volatility,
+        ECONOMY: 100 - m.exhaustion }[section];
+    return Math.round(BASE_MIN + (BASE_MAX - BASE_MIN) * clamp(ref) / 100);
+  }
+
+  function sectionView(s) {
+    const info = SECTION_INFO[s.era === 'III' ? 'III' : 'war'];
+    return SECTIONS.map((k) => ({ key: k, ...info[k], base: sectionBase(s, k) }));
+  }
+
+  function poolSize(s) {
+    let n = s.dice_count || DEFAULT_DICE;
+    const supply = s.era === 'III' ? s.dev.trade : s.m.logistics;
+    if (supply >= 75) n += 1;
+    if (s.m.exhaustion >= 85) n -= 1;
+    return Math.max(MIN_DICE, Math.min(MAX_DICE, n));
+  }
+
+  function rollPool(s, turn) {
+    const rng = rngFor(s.seed, turn, 'dice');
+    const n = poolSize(s);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      out.push({ die_id: `T${String(turn).padStart(3, '0')}-D${i + 1}`, value: rng.randint(1, 6), section: null });
+    }
+    return out;
+  }
+
+  function initialState(seed, side, diceCount) {
+    const north = side !== 'south';
+    return {
+      seed: Number(seed),
+      side: north ? 'north' : 'south',
+      dice_count: diceCount,
+      turn: 0,
+      finished: false,
+      era: 'I',
+      status: 'august_revolution',
+      status_since: 0,
+      structure: 'colonial',
+      line: null,
+      north_share: 46,
+      sovereignty: 50,
+      intensity: STATUS_INTENSITY.august_revolution,
+      m: north
+        ? { logistics: 38, diplomacy: 30, economy: 34, exhaustion: 10, volatility: 48, covert: 42 }
+        : { logistics: 56, diplomacy: 50, economy: 48, exhaustion: 12, volatility: 50, covert: 34 },
+      dev: { gdp: 6, trade: 5, maritime: 8, stability: 38, tech: 3 },
+      rival: north
+        ? { strength: 55, logistics: 58, diplomacy: 52, economy: 50 }
+        : { strength: 52, logistics: 40, diplomacy: 32, economy: 36 },
+      pressure: { ceasefire: 0, neutrality: 0, drawdown: 0 },
+      flags: {
+        us_intervention: false, reform: false, normalized: false, asean: false, wto: false, isolated: false,
+        settlement: null, era2_outcome: null, escalation_months: 0, border_war_until: null,
+        status_before_border_war: null,
+      },
+      swan_last: {},
+      swans_fired: [],
+      anchors_fired: [],
+      history_marks: [],
+      score_sum: 0,
+      score_n: 0,
+      radar: null,
+      last_rival_dice: [],
+    };
+  }
+
+  // ============================================================================================ effects
+  function applyPlayer(s, deltas) {
+    for (const [k, d] of Object.entries(deltas)) {
+      if (!d) continue;
+      if (k in s.m) s.m[k] = bump(s.m[k], d);
+      else if (k in s.dev) s.dev[k] = bump(s.dev[k], d);
+    }
+  }
+  function applyRival(s, deltas) {
+    const rv = s.rival;
+    for (const [k, d] of Object.entries(deltas)) {
+      if (!d) continue;
+      if (k in rv) {
+        rv[k] = bump(rv[k], d);
+        if (k === 'logistics') rv.strength = bump(rv.strength, 0.3 * d);
+      } else if (k === 'exhaustion') rv.strength = bump(rv.strength, -0.5 * d);
+      else if (k === 'volatility') rv.strength = bump(rv.strength, -0.3 * d);
+      else if (k === 'stability') rv.strength = bump(rv.strength, 0.3 * d);
+      else if (['gdp', 'trade', 'tech', 'maritime'].includes(k)) rv.economy = bump(rv.economy, 0.4 * d);
+    }
+  }
+  /** Shift control in the player's favor by d points (negative = against the player). */
+  function shiftControl(s, d) {
+    if (s.era === 'III' && isUnified(s)) {
+      s.sovereignty = clamp(s.sovereignty + d, 5, 100);
+      return;
+    }
+    s.north_share = clamp(s.north_share + (s.side === 'north' ? d : -d), 1, 99);
+  }
+  function setStatus(s, status) {
+    if (s.status !== status) {
+      s.status = status;
+      s.status_since = s.turn;
+    }
+    s.intensity = STATUS_INTENSITY[status] ?? 0.2;
+  }
+  /** Keys: control, share (north share), sovereignty, player, rival, north, south, both, pressure, flags, status. */
+  function applyEffects(s, eff) {
+    if (!eff) return;
+    if (eff.control) shiftControl(s, eff.control);
+    if (eff.share) {
+      if (s.era === 'III' && isUnified(s)) {
+        const d = eff.share * (s.structure === 'unified_north' ? 1 : -1);
+        s.sovereignty = clamp(s.sovereignty + 0.5 * d, 5, 100);
+      } else {
+        s.north_share = clamp(s.north_share + eff.share, 1, 99);
+      }
+    }
+    if (eff.sovereignty) s.sovereignty = clamp(s.sovereignty + eff.sovereignty, 5, 100);
+    if (eff.player) applyPlayer(s, eff.player);
+    if (eff.rival) applyRival(s, eff.rival);
+    if (eff.both) { applyPlayer(s, eff.both); applyRival(s, eff.both); }
+    const mine = playerBloc(s);
+    for (const bloc of ['north', 'south']) {
+      if (eff[bloc]) (bloc === mine ? applyPlayer : applyRival)(s, eff[bloc]);
+    }
+    for (const [k, d] of Object.entries(eff.pressure || {})) {
+      s.pressure[k] = Math.max(0, Math.min(2, (s.pressure[k] || 0) + d));
+    }
+    for (const [k, v] of Object.entries(eff.flags || {})) s.flags[k] = v;
+    if (eff.status) setStatus(s, eff.status);
+  }
+
+  // ============================================================================================ section resolution
+  /** Returns [effect bundle, headline magnitude] for one resolved section. */
+  function sectionEffect(s, section, success, critical, fumble, mult, rng) {
+    const inten = s.intensity;
+    const u = rng.uniform(0.8, 1.2);
+    const crit = critical ? 1.6 : 1;
+    const fum = fumble ? 1.5 : 1;
+    let d;
+    if (s.era !== 'III') {
+      if (section === 'MILITARY') {
+        if (success) {
+          d = (0.45 + 1.05 * inten) * mult * u * crit;
+          return [{ control: d, player: { exhaustion: 0.35 * inten }, rival: { strength: -0.5 * mult } }, d];
+        }
+        d = (0.5 + 1.1 * inten) * u * fum;
+        return [{ control: -d, player: { exhaustion: 0.8 * inten + 0.2 } }, d];
+      }
+      if (section === 'LOGISTICS') {
+        if (success) {
+          d = 2.4 * mult * u * crit;
+          return [{ player: { logistics: d }, rival: { logistics: -0.6 * mult } }, d];
+        }
+        d = 1.8 * u * fum;
+        return [{ player: { logistics: -d } }, d];
+      }
+      if (section === 'DIPLOMACY') {
+        if (success) {
+          d = 2.2 * mult * u * crit;
+          const pressure = {};
+          if (s.era === 'I' && (s.status === 'first_indochina_war' || s.status === 'ceasefire_talks')) {
+            pressure.ceasefire = 0.025 * mult;
+          }
+          if (s.era === 'II' && s.structure === 'partition') {
+            pressure.neutrality = 0.012 * mult;
+            if (s.status === 'superpower_escalation') pressure.drawdown = 0.02 * mult;
+          }
+          return [{ player: { diplomacy: d, exhaustion: -0.8 }, pressure }, d];
+        }
+        d = 1.5 * u * fum;
+        return [{ player: { diplomacy: -d, volatility: 0.8 } }, d];
+      }
+      if (section === 'COVERT') {
+        if (success) {
+          d = 1.6 * mult * u * crit;
+          return [{ player: { volatility: -d, covert: 1.2 * d }, rival: { strength: -0.6 * mult },
+            control: 0.15 * mult * u }, d];
+        }
+        d = 2.0 * u * fum;
+        return [{ player: { volatility: d, diplomacy: -0.6, covert: -1 } }, d];
+      }
+      if (success) {
+        d = 2.3 * mult * u * crit;
+        return [{ player: { economy: d, exhaustion: -0.5, gdp: 0.2 * mult, stability: 0.3 } }, d];
+      }
+      d = 1.6 * u * fum;
+      return [{ player: { economy: -d } }, d];
+    }
+    // ---------------------------------------------------------------- Era III
+    if (section === 'MILITARY') {
+      if (success) { d = 1.6 * mult * u * crit; return [{ player: { tech: d, maritime: 0.6 * mult }, control: 0.3 * mult }, d]; }
+      d = 0.9 * u * fum; return [{ player: { tech: -d } }, d];
+    }
+    if (section === 'LOGISTICS') {
+      if (success) { d = 1.8 * mult * u * crit; return [{ player: { trade: d, logistics: 1.2 * mult } }, d]; }
+      d = 1.1 * u * fum; return [{ player: { trade: -d, logistics: -0.6 } }, d];
+    }
+    if (section === 'DIPLOMACY') {
+      if (success) { d = 1.7 * mult * u * crit; return [{ player: { diplomacy: d, maritime: 1.0 * mult }, control: 0.2 * mult }, d]; }
+      d = 1.0 * u * fum; return [{ player: { diplomacy: -d, maritime: -0.5 } }, d];
+    }
+    if (section === 'COVERT') {
+      if (success) { d = 1.6 * mult * u * crit; return [{ player: { stability: d, volatility: -1.2 * mult, covert: d } }, d]; }
+      d = 1.2 * u * fum; return [{ player: { stability: -d, volatility: 1.4 } }, d];
+    }
+    if (success) { d = 1.7 * mult * u * crit; return [{ player: { gdp: d, economy: 1.2 * mult } }, d]; }
+    d = 1.0 * u * fum; return [{ player: { gdp: -d, economy: -0.8 } }, d];
+  }
+
+  // ============================================================================================ theater dynamics
+  function playerPower(s, year) {
+    const m = s.m;
+    let p = (m.logistics * 0.35 + m.economy * 0.2 + m.diplomacy * 0.15 + (100 - m.exhaustion) * 0.2
+      + (100 - m.volatility) * 0.1) / 50;
+    if (s.side === 'south' && s.flags.us_intervention) p += 0.25;
+    if (s.side === 'north' && year >= 1950 && s.era !== 'III') p += 0.10;
+    if (s.side === 'south' && s.era === 'I' && year >= 1950) p += 0.10;
+    return p;
+  }
+
+  function rivalTarget(s, year) {
+    if (s.era === 'III') return 50 + (s.status === 'border_war' ? 8 : 0);
+    const vsNorthPlayer = { // rival = southern / Western bloc
+      august_revolution: 50, first_indochina_war: 55 + (year >= 1950 ? 10 : 0), ceasefire_talks: 50,
+      armistice_interlude: 40, cold_peace: 45, southern_insurgency: 50, superpower_escalation: 80,
+      negotiated_drawdown: 60, final_offensive: 50, neutral_peace: 35, consolidation: 25,
+      southern_resistance: 40, northern_insurgency: 65, revolutionary_resurgence: 55, insurgency_contained: 70,
+    };
+    const vsSouthPlayer = { // rival = northern / revolutionary bloc
+      august_revolution: 55, first_indochina_war: 60 + (year >= 1950 ? 8 : 0), ceasefire_talks: 55,
+      armistice_interlude: 45, cold_peace: 45, southern_insurgency: 60, superpower_escalation: 70,
+      negotiated_drawdown: 70, final_offensive: 78, neutral_peace: 35, consolidation: 70,
+      southern_resistance: 60, northern_insurgency: 45, revolutionary_resurgence: 60, insurgency_contained: 30,
+    };
+    const table = s.side === 'north' ? vsNorthPlayer : vsSouthPlayer;
+    return table[s.status] ?? 50;
+  }
+
+  function theaterDynamics(s, year, rng) {
+    const inten = s.intensity;
+    const { m, dev, rival: rv, flags } = s;
+    const rivalDice = [0, 0, 0, 0].map(() => rng.randint(1, 6));
+    s.last_rival_dice = rivalDice;
+    const rp = (rv.strength / 50) * (rivalDice.reduce((a, b) => a + b, 0) / 14);
+    const pp = playerPower(s, year);
+    let drift;
+    if (s.era === 'III' && isUnified(s)) {
+      drift = s.status === 'border_war'
+        ? 1.4 * inten * (pp - rp) * 2
+        : (92 + dev.maritime * 0.05 - s.sovereignty) * 0.03;
+      s.sovereignty = clamp(s.sovereignty + drift, 5, 100);
+    } else {
+      // Overextension: holding far more than half the country gets harder the further the front advances.
+      const overreach = (control(s) - 50) * 0.03;
+      drift = inten * (2 * (pp - rp) - overreach);
+      shiftControl(s, drift);
+    }
+    m.exhaustion = clamp(m.exhaustion + inten * 0.9 - 0.45);
+    rv.strength = clamp(rv.strength + (rivalTarget(s, year) - rv.strength) * 0.05);
+    rv.logistics = clamp(rv.logistics + (rv.strength - rv.logistics) * 0.03);
+    rv.economy = clamp(rv.economy + (50 - rv.economy) * 0.02);
+    rv.diplomacy = clamp(rv.diplomacy + (50 - rv.diplomacy) * 0.02);
+
+    const econTarget = 58 - 35 * inten + (flags.reform ? 12 : 0) + (s.era === 'III' ? 8 : 0);
+    m.economy = clamp(m.economy + (econTarget - m.economy) * 0.04);
+    const logTarget = 45 - 8 * inten + (s.era === 'III' ? 8 : 0);
+    m.logistics = clamp(m.logistics + (logTarget - m.logistics) * 0.03);
+    const dipTarget = 35 + (flags.normalized ? 10 : 0) + (flags.asean ? 8 : 0) - (flags.isolated ? 12 : 0);
+    m.diplomacy = clamp(m.diplomacy + (dipTarget - m.diplomacy) * 0.02);
+    const volTarget = 25 + 35 * inten + m.exhaustion * 0.2;
+    m.volatility = clamp(m.volatility + (volTarget - m.volatility) * 0.05);
+    m.covert = clamp(m.covert + (40 - m.covert) * 0.01);
+
+    const growth = 0.02 + (s.era === 'III' ? 0.06 : 0) + (flags.reform ? 0.05 : 0)
+      + (s.status === 'global_integration' ? 0.04 : 0) - 0.05 * inten;
+    for (const k of DEV_KEYS) {
+      const v = dev[k];
+      let g = growth * (1 - v / 110);
+      if (k === 'stability') g += (60 - m.volatility) * 0.002;
+      dev[k] = clamp(v + g - 0.0025 * v);
+    }
+
+    const pr = s.pressure;
+    if (s.era === 'I' && (s.status === 'first_indochina_war' || s.status === 'ceasefire_talks')) {
+      pr.ceasefire = Math.min(2, pr.ceasefire + Math.max(0, m.exhaustion - 52) / 900 + (year >= 1953 ? 0.004 : 0));
+    }
+    if (s.status === 'superpower_escalation') {
+      flags.escalation_months = (flags.escalation_months || 0) + 1;
+      pr.drawdown = Math.min(2, pr.drawdown + Math.max(0, m.exhaustion - 45) / 800 + 0.004);
+    }
+    pr.neutrality = Math.max(0, pr.neutrality - 0.002);
+    return { drift, rival_dice: rivalDice, rival_power: r(rp, 3), player_power: r(pp, 3) };
+  }
+
+  // ============================================================================================ status machine
+  function settleEraOne(s, reason) {
+    const sh = s.north_share;
+    let outcome;
+    if (sh >= 85) {
+      s.structure = 'unified_north';
+      s.north_share = Math.max(sh, 90);
+      outcome = 'Total revolutionary victory: the Viet Minh holds the whole country';
+    } else if (sh <= 15) {
+      s.structure = 'unified_south';
+      s.north_share = Math.min(sh, 10);
+      outcome = 'French-associated State of Vietnam retained over the whole country';
+    } else {
+      const line = sh >= 70 ? 13 : sh >= 58 ? 16 : sh >= 42 ? 17 : 18;
+      s.structure = 'partition';
+      s.line = line;
+      s.north_share = (sh + LINE_SHARE[line]) / 2;
+      outcome = `Partition at the ${line}th parallel${line === 18 ? ' (Korean-style armistice line)' : ''}`;
+    }
+    s.flags.settlement = outcome;
+    s.pressure.ceasefire = 0;
+    setStatus(s, 'armistice_interlude');
+    s.history_marks.push({ turn: s.turn, label: 'Settlement', kind: 'settlement' });
+    return `${reason}: ${outcome}. The guns fall silent across the theater.`;
+  }
+
+  function unify(s, bloc, reason) {
+    let what;
+    if (bloc === 'north') {
+      s.structure = 'unified_north';
+      s.north_share = Math.max(s.north_share, 92);
+      what = 'the northern/revolutionary state';
+    } else {
+      s.structure = 'unified_south';
+      s.north_share = Math.min(s.north_share, 8);
+      what = 'the southern/Western-aligned state';
+    }
+    s.line = null;
+    s.flags.us_intervention = false;
+    s.flags.era2_outcome = `Unified under ${what}`;
+    s.pressure.drawdown = 0;
+    s.pressure.neutrality = 0;
+    s.history_marks.push({ turn: s.turn, label: 'Unification', kind: 'settlement' });
+    if (s.era === 'II') setStatus(s, bloc === 'north' ? 'consolidation' : 'insurgency_contained');
+    return `${reason}: the country is unified under ${what}.`;
+  }
+
+  function reunificationReferendum(s) {
+    const winner = s.north_share >= 50 ? 'north' : 'south';
+    s.structure = winner === 'north' ? 'unified_north' : 'unified_south';
+    s.sovereignty = 84;
+    s.line = null;
+    setStatus(s, s.flags.reform || winner === 'south' ? 'market_reform' : 'reconstruction');
+    s.flags.reform = Boolean(s.flags.reform) || winner === 'south';
+    s.history_marks.push({ turn: s.turn, label: 'Referendum', kind: 'settlement' });
+    const who = winner === 'north' ? 'the northern' : 'the southern';
+    return `Reunification referendum: voters choose unification under ${who} constitution; command passes to the unified state.`;
+  }
+
+  function updateStatus(s, year, month, rng) {
+    const out = [];
+    const st = s.status;
+    const pr = s.pressure, flags = s.flags;
+    const monthsIn = s.turn - s.status_since;
+    const t = s.turn;
+    let sh = s.north_share;
+
+    if (s.era === 'I' && s.structure === 'colonial') {
+      if (st === 'august_revolution') {
+        if (ymGte(year, month, 1946, 12) || (ymGte(year, month, 1946, 6) && rng.random() < 0.05)) {
+          setStatus(s, 'first_indochina_war');
+          out.push('War breaks out: open fighting between the French Union and the Viet Minh spreads from Hanoi to the countryside. Status: First Indochina War.');
+        }
+      } else if (st === 'first_indochina_war') {
+        s.intensity = Math.min(0.88, 0.70 + 0.02 * Math.max(0, year - 1947));
+        if (year >= 1950 && (sh >= 92 || sh <= 8)) {
+          out.push(settleEraOne(s, 'Military decision'));
+        } else if (year >= 1950 && pr.ceasefire >= 1) {
+          setStatus(s, 'ceasefire_talks');
+          out.push('Ceasefire talks open: exhausted belligerents agree to negotiate while fighting continues at a lower tempo.');
+        } else if (ymGte(year, month, 1953, 6) && pr.ceasefire >= 0.7 && rng.random() < 0.15) {
+          out.push(settleEraOne(s, 'Negotiated settlement'));
+        }
+      } else if (st === 'ceasefire_talks') {
+        if (rng.random() < 0.12) {
+          out.push(settleEraOne(s, 'Early ceasefire'));
+        } else if (monthsIn >= 12 && s.m.exhaustion < 40) {
+          pr.ceasefire = 0.5;
+          setStatus(s, 'first_indochina_war');
+          out.push('Talks collapse: both sides return to full-scale war.');
+        }
+      }
+      if (s.structure === 'colonial' && ymGte(year, month, 1954, 7)) {
+        out.push(settleEraOne(s, 'Geneva-style conference (forced settlement, July 1954)'));
+      }
+      return out;
+    }
+
+    if (s.era === 'II') {
+      const structure = s.structure;
+      if (structure === 'partition') {
+        if (sh >= 88) out.push(unify(s, 'north', 'Final victory of the northern state'));
+        else if (sh <= 12) out.push(unify(s, 'south', 'Southern victory'));
+        else if (pr.neutrality >= 1) {
+          s.structure = 'confederation';
+          flags.us_intervention = false;
+          setStatus(s, 'neutral_peace');
+          s.history_marks.push({ turn: t, label: 'Neutral confederation', kind: 'settlement' });
+          out.push('Neutral confederation: under great-power guarantees both zones demobilize into a neutral confederation.');
+        } else if (st === 'cold_peace') {
+          const p = 0.01 + 0.03 * gravity(year, 1959, 3);
+          if (year >= 1957 && rng.random() < p) {
+            setStatus(s, 'southern_insurgency');
+            out.push('Southern insurgency: armed cells rise in the southern countryside; the cold peace is over.');
+          }
+        } else if (st === 'southern_insurgency') {
+          const collapse = controlOfBloc(s, 'south') < 40;
+          const p = (collapse ? 0.08 : 0) + 0.02 * gravity(year, 1965, 3);
+          if (year >= 1962 && rng.random() < p) {
+            flags.us_intervention = true;
+            setStatus(s, 'superpower_escalation');
+            s.history_marks.push({ turn: t, label: 'Escalation', kind: 'escalation' });
+            out.push('Superpower escalation: Western combat divisions and bomber wings deploy to prevent a southern collapse.');
+          }
+        } else if (st === 'superpower_escalation') {
+          if ((flags.escalation_months || 0) >= 36 && pr.drawdown >= 1) {
+            setStatus(s, 'negotiated_drawdown');
+            pr.drawdown = 0;
+            out.push('Negotiated drawdown: war-weary capitals begin withdrawing combat troops while talks continue.');
+          }
+        } else if (st === 'negotiated_drawdown') {
+          if (flags.us_intervention && monthsIn >= 18) {
+            flags.us_intervention = false;
+            out.push('Last Western combat units depart; the southern state must now stand alone.');
+          }
+          if (monthsIn >= 12 && sh > 55 && rng.random() < 0.06) {
+            setStatus(s, 'final_offensive');
+            out.push('Final offensive: northern armored columns cross the line in a general offensive.');
+          }
+        } else if (st === 'final_offensive') {
+          if (monthsIn >= 8 && sh < 80) {
+            setStatus(s, 'negotiated_drawdown');
+            out.push('The final offensive stalls; the front hardens into a new armistice line.');
+          }
+        }
+      } else if (structure === 'unified_north') {
+        if (sh <= 12) out.push(unify(s, 'south', 'Counter-revolution succeeds'));
+        else if (st === 'consolidation' && sh < 75) {
+          setStatus(s, 'southern_resistance');
+          out.push('Southern resistance: armed opposition to the unified northern state spreads in the Mekong Delta.');
+        } else if (st === 'southern_resistance' && sh > 85) {
+          setStatus(s, 'consolidation');
+          out.push('Resistance broken: the unified state consolidates control of the south.');
+        }
+      } else if (structure === 'unified_south') {
+        if (sh >= 70) out.push(unify(s, 'north', 'Revolutionary victory'));
+        else if ((st === 'northern_insurgency' || st === 'insurgency_contained') && sh > 45) {
+          setStatus(s, 'revolutionary_resurgence');
+          out.push('Revolutionary resurgence: the northern insurgency now fields regular divisions.');
+        } else if (st === 'northern_insurgency' && sh < 10) {
+          setStatus(s, 'insurgency_contained');
+          out.push('Insurgency contained: the northern underground is reduced to scattered cells.');
+        } else if (st === 'insurgency_contained' && sh > 22) {
+          setStatus(s, 'northern_insurgency');
+          out.push('The northern insurgency revives in the mountains of the Viet Bac.');
+        } else if (st === 'revolutionary_resurgence' && sh < 35) {
+          setStatus(s, 'northern_insurgency');
+          out.push('The resurgence falters and falls back to guerrilla war.');
+        }
+      }
+      if (year === 1975 && month === 12 && (s.structure === 'partition' || s.structure === 'confederation')) {
+        sh = s.north_share;
+        if (sh >= 62) out.push(unify(s, 'north', 'End-of-era settlement (December 1975)'));
+        else if (sh <= 38) out.push(unify(s, 'south', 'End-of-era settlement (December 1975)'));
+        else {
+          flags.era2_outcome = 'Permanent armistice between two states';
+          out.push('End-of-era settlement (December 1975): a permanent armistice freezes two states along the line.');
+        }
+      }
+      return out;
+    }
+
+    // Era III
+    if (st === 'border_war') {
+      const until = flags.border_war_until;
+      if (until !== null && t >= until) {
+        setStatus(s, flags.status_before_border_war || 'reconstruction');
+        flags.border_war_until = null;
+        out.push('Border war ends: an uneasy ceasefire holds along the frontier.');
+      }
+      return out;
+    }
+    if (st === 'reconstruction' && flags.reform) {
+      setStatus(s, 'market_reform');
+      out.push('Market reform: price controls lift and private enterprise is legalized.');
+    } else if (st === 'market_reform') {
+      if ((flags.normalized && flags.asean) || flags.wto || (year >= 2000 && rng.random() < 0.02)) {
+        setStatus(s, 'global_integration');
+        out.push('Global integration: the economy plugs into regional and global supply chains.');
+      }
+    } else if (st === 'divided_cold_peace') {
+      if (year >= 1990 && s.m.diplomacy >= 75 && rng.random() < 0.01) out.push(reunificationReferendum(s));
+    }
+    return out;
+  }
+
+  function enterEra(s, era) {
+    s.era = era;
+    const flags = s.flags;
+    if (era === 'II') {
+      if (s.structure === 'colonial') settleEraOne(s, 'Forced settlement');
+      if (s.structure === 'partition') setStatus(s, 'cold_peace');
+      else if (s.structure === 'unified_north') setStatus(s, 'consolidation');
+      else setStatus(s, 'northern_insurgency');
+      return `ERA II begins (1955–1975): Cold War Escalation. Structure: ${STRUCTURE_LABELS[s.structure]}. Status: ${STATUS_LABELS[s.status]}.`;
+    }
+    flags.us_intervention = false;
+    let note;
+    if (isUnified(s)) {
+      const mine = s.structure === 'unified_north' ? 'north' : 'south';
+      s.sovereignty = clamp(78 + 0.15 * controlOfBloc(s, mine), 5, 100);
+      if (mine === 'south') flags.reform = true;
+      setStatus(s, flags.reform ? 'market_reform' : 'reconstruction');
+      note = s.side !== mine
+        ? ' Your former adversary now governs the whole country; command passes to its reconstruction council.'
+        : ' Command passes to the reconstruction council of the unified state.';
+    } else {
+      if (s.structure === 'confederation') s.structure = 'partition';
+      if (s.side === 'south') flags.reform = true;
+      setStatus(s, 'divided_cold_peace');
+      note = ' Two states face each other across a fortified line.';
+    }
+    s.m.exhaustion = Math.max(0, s.m.exhaustion - 10);
+    return 'ERA III begins (1976–2025): Reconstruction & Modern Geopolitics. The five sections now drive Industrial '
+      + '& GDP Growth, Trade & Supply Chains, Regional Diplomacy & Maritime Security, Domestic Stability and Tech '
+      + `& Infrastructure.${note}`;
+  }
+
+  // ============================================================================================ black swans
+  const always = () => true;
+  const war = (s) => WAR_STATUSES.has(s.status);
+  const partitionWar = (s) => s.structure === 'partition' && WAR_STATUSES.has(s.status);
+  function swan(key, name, eras, window, peak, weight, repeatable, when, effect, roles = null, cooldown = 24) {
+    return { key, name, eras: eras.split(','), window, peak, weight, repeatable, when, effect, roles, cooldown };
+  }
+
+  function dbpEffect(s, rng) {
+    const northLog = s.side === 'north' ? s.m.logistics : s.rival.logistics;
+    if (rng.random() < 0.45 + (northLog - 50) / 200) {
+      return { share: 8, south: { strength: -10, exhaustion: 4 }, pressure: { ceasefire: 0.5 }, note: 'the valley camp falls' };
+    }
+    return { share: -5, north: { exhaustion: 6, logistics: -4 }, note: 'the valley camp holds' };
+  }
+  function borderWarEffect(s, rng) {
+    if (s.status !== 'border_war') s.flags.status_before_border_war = s.status;
+    s.flags.border_war_until = s.turn + rng.randint(2, 5);
+    return { sovereignty: -4, player: { exhaustion: 6, economy: -4, volatility: 3 }, status: 'border_war' };
+  }
+  function gulfEffect(s) {
+    s.history_marks.push({ turn: s.turn, label: 'Escalation', kind: 'escalation' });
+    return { flags: { us_intervention: true }, status: 'superpower_escalation', south: { strength: 15 } };
+  }
+  function earlyReformEffect(s) {
+    if (playerBloc(s) === 'north') {
+      const eff = { player: { economy: 6, gdp: 3 }, flags: { reform: true } };
+      if (s.era === 'III' && s.status === 'reconstruction') eff.status = 'market_reform';
+      return eff;
+    }
+    return { rival: { economy: 6 } };
+  }
+
+  const SWANS = [
+    swan('monsoon_collapse', 'Monsoon Logistics Collapse', 'I,II', [1945, 1975], null, 1.0, true, war,
+      () => ({ both: { logistics: -4 }, player: { exhaustion: 1.5 } })),
+    swan('geneva_backchannel', 'Geneva Backchannel Breakthrough', 'I', [1951, 1954], 1953, 1.2, false,
+      (s) => s.structure === 'colonial', () => ({ pressure: { ceasefire: 0.45 }, player: { exhaustion: -3 } })),
+    swan('paris_channel', 'Paris Secret Channel', 'II', [1966, 1975], 1970, 1.2, false,
+      (s) => s.status === 'superpower_escalation' || s.status === 'negotiated_drawdown',
+      () => ({ pressure: { drawdown: 0.5 }, player: { exhaustion: -4 } })),
+    swan('sino_soviet_split', 'Superpower Sino-Soviet Split Shock', 'II', [1960, 1975], 1969, 1.0, false, always,
+      () => ({ north: { diplomacy: -5, logistics: -3 }, player: { volatility: 4 } })),
+    swan('early_doi_moi', 'Early Market Reform', 'II,III', [1970, 1990], 1985, 0.9, false,
+      (s) => s.structure !== 'unified_south' && !(playerBloc(s) === 'north' && s.flags.reform), earlyReformEffect),
+    swan('scs_standoff', 'South China Sea Maritime Standoff', 'III', [1988, 2025], 2014, 1.0, true, always,
+      () => ({ sovereignty: -2, player: { maritime: -4, diplomacy: 2, volatility: 3 } }), ['player', 'Chinese coast guard']),
+    swan('semiconductor_boom', 'Semiconductor & Supply-Chain Boom', 'III', [2010, 2025], 2022, 1.3, false, always,
+      () => ({ player: { tech: 6, gdp: 4, trade: 3 } })),
+    swan('dbp_gamble', 'Dien Bien Phu Gamble', 'I', [1952, 1954], 1954, 1.6, false,
+      (s) => s.structure === 'colonial' && s.status === 'first_indochina_war', dbpEffect),
+    swan('gulf_of_tonkin', 'Gulf of Tonkin Incident', 'II', [1962, 1967], 1964, 1.8, false,
+      (s) => s.structure === 'partition' && (s.status === 'southern_insurgency' || s.status === 'cold_peace')
+        && !s.flags.us_intervention, gulfEffect, ['north', 'Washington']),
+    swan('general_offensive', 'General Offensive Shock', 'II', [1965, 1972], 1968, 1.6, false,
+      (s) => ['superpower_escalation', 'southern_insurgency', 'negotiated_drawdown'].includes(s.status),
+      () => ({ share: 3, north: { exhaustion: 6 }, pressure: { drawdown: 0.4 }, player: { volatility: 6 } })),
+    swan('palace_coup', 'Saigon Palace Coup', 'II', [1956, 1975], 1963, 1.1, false,
+      (s) => s.structure === 'partition',
+      () => ({ south: { diplomacy: -4, volatility: 6 }, share: 2 }), ['north', 'Saigon']),
+    swan('northern_border_war', 'Northern Border War', 'III', [1977, 1990], 1979, 1.6, false, always,
+      borderWarEffect, ['player', 'Beijing']),
+    swan('cambodian_intervention', 'Cambodian Intervention', 'III', [1977, 1980], 1978, 1.2, false,
+      (s) => playerBloc(s) === 'north',
+      () => ({ player: { diplomacy: -8, economy: -3, exhaustion: 5, volatility: 3 }, flags: { isolated: true } }),
+      ['player', 'the Khmer Rouge']),
+    swan('normalization', 'Normalization with Washington', 'III', [1990, 2000], 1995, 1.4, false,
+      (s) => !s.flags.normalized,
+      () => ({ player: { diplomacy: 6, trade: 5 }, flags: { normalized: true, isolated: false } }), ['player', 'Beijing']),
+    swan('asean_accession', 'ASEAN Accession', 'III', [1992, 2000], 1995, 1.4, false, (s) => !s.flags.asean,
+      () => ({ player: { diplomacy: 5, maritime: 3 }, flags: { asean: true, isolated: false } })),
+    swan('wto_accession', 'WTO Accession', 'III', [2000, 2012], 2007, 1.4, false, (s) => !s.flags.wto,
+      () => ({ player: { trade: 7, gdp: 4 }, flags: { wto: true } })),
+    swan('typhoon', 'Typhoon Catastrophe', 'I,II,III', [1945, 2025], null, 0.8, true, always,
+      () => ({ player: { economy: -4, logistics: -3, stability: -2, exhaustion: 1 } })),
+    swan('neutrality_accord', 'Early Regional Neutrality Accord', 'I,II', [1950, 1966], 1962, 0.9, false,
+      (s) => s.structure === 'colonial' || s.structure === 'partition',
+      (s) => ({ pressure: { neutrality: s.era === 'II' ? 0.6 : 0, ceasefire: s.era === 'I' ? 0.4 : 0 },
+        player: { exhaustion: -3 } })),
+    swan('shifted_intervention', 'Shifted Superpower Intervention', 'I,II', [1952, 1966], 1954, 1.0, false, war,
+      () => ({ south: { strength: 12 }, north: { exhaustion: 4 }, player: { volatility: 5 }, share: -4 })),
+    swan('land_reform_excess', 'Land Reform Excesses', 'I,II', [1953, 1958], 1956, 1.0, false,
+      (s) => s.structure !== 'unified_south', () => ({ north: { economy: -5, diplomacy: -2, volatility: 3 } })),
+    swan('offshore_oil', 'Offshore Oil Discovery', 'III', [1980, 1995], 1986, 1.1, false, always,
+      () => ({ player: { economy: 5, gdp: 3, maritime: -2 } }), ['player', 'Beijing']),
+    swan('cyber_campaign', 'State Cyber-Espionage Campaign', 'III', [2005, 2025], 2017, 1.0, true, always,
+      () => ({ player: { stability: -3, tech: -2, volatility: 3 } }), ['player', 'Beijing'], 36),
+    swan('reunification_referendum', 'Peaceful Reunification Referendum', 'III', [1980, 2025], null, 0.6, false,
+      (s) => s.structure === 'partition', (s) => ({ _text: reunificationReferendum(s) }), ['north', 'south']),
+    swan('home_front_revolt', 'Home-Front Revolt', 'I,II', [1947, 1975], 1968, 1.0, true, war,
+      (s) => ({ south: { strength: -6 }, pressure: { ceasefire: s.era === 'I' ? 0.3 : 0, drawdown: s.era === 'II' ? 0.3 : 0 } }),
+      null, 36),
+    swan('trail_interdiction', 'Trail Interdiction Campaign', 'II', [1965, 1972], 1971, 1.2, false, partitionWar,
+      () => ({ north: { logistics: -8 }, share: -2 })),
+    swan('global_contagion', 'Global Financial Contagion', 'III', [1997, 2012], 2008, 1.0, true, always,
+      () => ({ player: { gdp: -3, economy: -4, trade: -3 } }), null, 60),
+    swan('pandemic', 'Pandemic Lockdown', 'III', [2019, 2022], 2020, 2.0, false, always,
+      () => ({ player: { economy: -5, trade: -4, stability: -2 } })),
+  ];
+  const SWAN_BY_KEY = Object.fromEntries(SWANS.map((w) => [w.key, w]));
+
+  function rollBlackSwan(s, year, rng) {
+    const vol = s.m.volatility / 100;
+    const chance = 0.02 + 0.06 * vol + (WAR_STATUSES.has(s.status) ? 0.01 : 0);
+    if (rng.random() >= chance) return null;
+    const pool = [];
+    for (const w of SWANS) {
+      if (!w.eras.includes(s.era)) continue;
+      if (year < w.window[0] || year > w.window[1]) continue;
+      if (!w.repeatable && s.swans_fired.includes(w.key)) continue;
+      const last = s.swan_last[w.key];
+      if (last !== undefined && s.turn - last < Math.max(w.cooldown, NO_REPEAT_MONTHS + 1)) continue;
+      if (!w.when(s, year)) continue;
+      pool.push([w, w.weight * gravity(year, w.peak)]);
+    }
+    if (!pool.length) return null;
+    let p = rng.random() * (pool.reduce((a, [, wt]) => a + wt, 0) + 0.8);
+    for (const [w, wt] of pool) {
+      p -= wt;
+      if (p <= 0) return w;
+    }
+    return null;
+  }
+
+  // ============================================================================================ anchors
+  function anchor(key, ym, text, effect, when = always) {
+    return { key, ym, text, effect, when };
+  }
+  const ANCHORS = [
+    anchor('independence', [1945, 9],
+      'Independence proclaimed in Ba Dinh Square: the Viet Minh declares the Democratic Republic of Vietnam.',
+      { north: { diplomacy: 2 } }),
+    anchor('allied_occupation', [1945, 10],
+      'Allied occupation: British-Indian troops land at Saigon and rearm French units, while Chinese Nationalist armies occupy the north above the 16th parallel.',
+      { share: -3, south: { logistics: 3 } }),
+    anchor('ho_sainteny', [1946, 3],
+      "March 6 Accords: France recognizes a 'free state' inside the French Union and French troops return to Tonkin.",
+      { pressure: { ceasefire: 0.05 } }, (s) => s.status === 'august_revolution'),
+    anchor('haiphong', [1946, 11],
+      'Haiphong bombardment: French cruisers shell the port after a customs dispute; thousands die.',
+      { player: { volatility: 5 }, share: -1.5 }, (s) => s.structure === 'colonial'),
+    anchor('prc_founded', [1949, 10],
+      "The People's Republic of China is proclaimed in Beijing; a friendly border now lies behind the Viet Bac.",
+      { north: { logistics: 5, diplomacy: 3 } }),
+    anchor('recognition', [1950, 1],
+      'Beijing and Moscow recognize the DRV; Washington and London recognize the State of Vietnam.',
+      { north: { diplomacy: 4 }, south: { diplomacy: 3 } }, (s) => s.era === 'I'),
+    anchor('korean_war', [1950, 6],
+      'War breaks out in Korea; American aid to the French war effort accelerates.',
+      { south: { logistics: 4, strength: 3 } }),
+    anchor('stalin_death', [1953, 3],
+      'Stalin dies; Moscow signals interest in negotiated settlements across Asia.',
+      { pressure: { ceasefire: 0.15 } }),
+    anchor('korean_armistice', [1953, 7],
+      'Armistice signed at Panmunjom; Chinese supplies and advisers can now flow south.',
+      { pressure: { ceasefire: 0.1 }, north: { logistics: 4 } }),
+    anchor('geneva_convenes', [1954, 4],
+      'The Geneva Conference convenes on Korea and Indochina.',
+      { pressure: { ceasefire: 0.3 } }, (s) => s.structure === 'colonial'),
+    anchor('elections_unheld', [1956, 7],
+      'The nationwide elections promised in the settlement pass unheld; the line hardens into a border.',
+      { player: { volatility: 3 } }, (s) => s.structure === 'partition'),
+    anchor('nlf_founded', [1960, 12],
+      'The National Liberation Front is founded in the southern countryside.',
+      { north: { covert: 4 }, share: 1.5 }, (s) => s.structure === 'partition'),
+    anchor('paris_accords', [1973, 1],
+      'Peace accords signed in Paris: Western combat forces agree to withdraw within sixty days.',
+      () => ({ flags: { us_intervention: false }, status: 'negotiated_drawdown', player: { exhaustion: -3 } }),
+      (s) => (s.status === 'superpower_escalation' || s.status === 'negotiated_drawdown') && s.flags.us_intervention),
+    anchor('doi_moi', [1986, 12],
+      'Sixth Party Congress: the Doi Moi renovation program opens the socialist economy to markets.',
+      (s) => {
+        if (playerBloc(s) === 'north') {
+          const eff = { player: { economy: 5, gdp: 2 }, flags: { reform: true } };
+          if (s.status === 'reconstruction') eff.status = 'market_reform';
+          return eff;
+        }
+        return { rival: { economy: 5 } };
+      },
+      (s) => (s.structure === 'unified_north' || s.structure === 'partition') && !(playerBloc(s) === 'north' && s.flags.reform)),
+    anchor('soviet_collapse', [1991, 12],
+      'The Soviet Union dissolves; aid, credits and subsidized oil vanish overnight.',
+      (s) => (playerBloc(s) === 'north'
+        ? { player: { economy: -6, diplomacy: -4, logistics: -3 } }
+        : { rival: { strength: -8 }, player: { diplomacy: 2 } })),
+    anchor('asian_crisis', [1997, 7],
+      'The Asian financial crisis spreads from Bangkok; regional investment freezes.',
+      { player: { economy: -3, trade: -2 } }),
+    anchor('bta', [2001, 12],
+      'A bilateral trade agreement with Washington enters into force; garment and furniture exports surge.',
+      { player: { trade: 3, gdp: 1.5 } }, (s) => Boolean(s.flags.normalized)),
+    anchor('rig_crisis', [2014, 5],
+      'Oil-rig crisis: a drilling platform escorted by coast guard ships anchors inside the claimed EEZ.',
+      { player: { maritime: -2, diplomacy: 2 } }),
+    anchor('supply_shift', [2019, 7],
+      'Trade-war tariffs push global manufacturers to relocate assembly lines into the region.',
+      { player: { trade: 3, tech: 1.5 } }),
+  ];
+
+  // ============================================================================================ radar, score, metrics
+  function computeRadar(s, year) {
+    const { m, dev, rival: rv, flags } = s;
+    const era = s.era, inten = s.intensity;
+    const pb = playerBloc(s);
+    const us = Boolean(flags.us_intervention);
+    const p3 = clamp((year - 1976) / 49, 0, 1);
+    const base = (bloc) => {
+      if (era === 'III') return { guer: 22, conv: 35, naval: 20, aid: 10 };
+      if (bloc === 'north') {
+        return { guer: era === 'I' ? 72 : 80, conv: era === 'I' ? 18 : 45, naval: era === 'I' ? 8 : 14, aid: year >= 1950 ? 15 : 0 };
+      }
+      return { guer: era === 'I' ? 22 : 32, conv: era === 'I' ? 62 : 70 + (us ? 18 : 0), naval: era === 'I' ? 35 : 55,
+        aid: us ? 20 : year >= 1950 ? 12 : 6 };
+    };
+    const b = base(pb);
+    const player = [
+      b.guer + (m.covert - 50) * 0.2 - m.exhaustion * 0.1,
+      b.conv + (m.logistics - 50) * 0.2 + (era === 'III' ? dev.tech * 0.35 : 0),
+      m.logistics,
+      m.diplomacy,
+      m.covert,
+      0.5 * m.economy + 0.5 * dev.gdp,
+      45 + 0.35 * m.economy - 20 * inten + 0.1 * dev.stability,
+      b.naval + (era === 'III' ? dev.maritime * 0.8 : dev.maritime * 0.3),
+      100 - 0.5 * m.volatility - 0.35 * m.exhaustion,
+      0.6 * m.diplomacy + b.aid,
+      dev.tech,
+    ];
+    const names = factions(s, year);
+    let rival, rivalLabel;
+    if (era === 'III' && isUnified(s)) {
+      rival = [20, 60 + 30 * p3, 50 + 25 * p3, rv.diplomacy, 40 + 40 * p3, 30 + 60 * p3, 50, 40 + 45 * p3, 60,
+        30 + 30 * p3, 15 + 70 * p3];
+      rivalLabel = 'Regional rival bloc';
+    } else {
+      const rb = base(other(pb));
+      rival = [
+        rb.guer + (rv.strength - 50) * 0.2,
+        rb.conv + (rv.strength - 50) * 0.3 + (era === 'III' ? 25 * p3 : 0),
+        rv.logistics,
+        rv.diplomacy,
+        30 + rv.strength * 0.3,
+        rv.economy * 0.8 + 10 * p3,
+        40 + 0.3 * rv.economy - 15 * inten,
+        rb.naval + 20 * p3,
+        40 + 0.4 * rv.strength,
+        0.5 * rv.diplomacy + rb.aid,
+        5 + 60 * p3 + 0.1 * rv.economy,
+      ];
+      rivalLabel = names.rival[0];
+    }
+    return {
+      axes: RADAR_AXES,
+      short: RADAR_SHORT,
+      player: player.map((v) => r(clamp(v), 1)),
+      rival: rival.map((v) => r(clamp(v), 1)),
+      labels: { player: names.player[0], rival: rivalLabel },
+    };
+  }
+
+  function compositeScore(s) {
+    const { m, dev } = s;
+    const c = control(s);
+    if (s.era === 'III') return 0.25 * c + 0.75 * (DEV_KEYS.reduce((a, k) => a + dev[k], 0) / DEV_KEYS.length);
+    return 0.45 * c + 0.2 * m.economy + 0.15 * m.logistics + 0.1 * m.diplomacy + 0.1 * (100 - m.exhaustion);
+  }
+  const grade = (v) => (v >= 70 ? 'S' : v >= 60 ? 'A' : v >= 50 ? 'B' : v >= 40 ? 'C' : 'D');
+
+  function metricsView(s) {
+    const { m, dev } = s;
+    return {
+      territorial_control: r(control(s), 1),
+      north_share: r(s.north_share, 1),
+      logistics_index: r(m.logistics, 1),
+      diplomatic_clout: r(m.diplomacy, 1),
+      economic_vitality: r(m.economy, 1),
+      war_exhaustion: r(m.exhaustion, 1),
+      volatility: r(m.volatility, 1),
+      intel_edge: r(m.covert, 1),
+      gdp_index: r(dev.gdp, 1),
+      trade_supply_chains: r(dev.trade, 1),
+      maritime_security: r(dev.maritime, 1),
+      domestic_stability: r(dev.stability, 1),
+      tech_infrastructure: r(dev.tech, 1),
+      rival_strength: r(s.rival.strength, 1),
+      intensity: r(s.intensity * 100, 1),
+    };
+  }
+
+  // ============================================================================================ monthly resolution
+  const partnerFor = (s, bloc, rng) => (PARTNERS[s.era] ? pick(PARTNERS[s.era][bloc], rng) : null);
+  const roleName = (role, names, rng) => (names[role] ? pick(names[role], rng) : role);
+
+  /** Resolve the current month in place and advance the calendar. Returns the resolution record. */
+  function resolveMonth(s, dice, recentIds) {
+    if (s.finished) throw new Error('The campaign is over (2025-12 resolved).');
+    const t = s.turn, seed = s.seed;
+    const [year, month] = turnToYm(t);
+    const eraAtStart = s.era;
+    const names = factions(s, year);
+    const ctlBefore = control(s);
+
+    const alloc = Object.fromEntries(SECTIONS.map((k) => [k, []]));
+    for (const d of dice) if (d.section && alloc[d.section]) alloc[d.section].push(Number(d.value));
+    const odds = Object.fromEntries(SECTIONS.map((k) => [k, sectionOdds(sectionBase(s, k), alloc[k])]));
+
+    // 1) sections
+    const results = [];
+    for (const sec of SECTIONS) {
+      const rr = rngFor(seed, t, `sec:${sec}`);
+      const roll = rr.random() * 100;
+      const p = odds[sec].boosted;
+      const success = roll < p;
+      const critical = success && roll < p * 0.12;
+      const fumble = !success && roll > 100 - (100 - p) * 0.15;
+      const pips = odds[sec].pips;
+      const [eff, delta] = sectionEffect(s, sec, success, critical, fumble, 1 + 0.04 * pips, rr);
+      applyEffects(s, eff);
+      results.push({ section: sec, dice: alloc[sec], pips, base: odds[sec].base, odds: p, synergy: odds[sec].synergy,
+        roll: r(roll, 1), success, critical, fumble, delta: r(delta, 2) });
+    }
+
+    // 2) reserve dice
+    const used = SECTIONS.reduce((a, k) => a + alloc[k].length, 0);
+    const unspent = Math.max(0, dice.length - used);
+    if (unspent) applyPlayer(s, { exhaustion: -RESERVE_EXHAUSTION_RELIEF * unspent, volatility: -RESERVE_VOLATILITY_RELIEF * unspent });
+
+    // 3) theater dynamics
+    const dyn = theaterDynamics(s, year, rngFor(seed, t, 'rival'));
+
+    // 4) historical anchors
+    const anchorEvents = [];
+    for (const a of ANCHORS) {
+      if (a.ym[0] !== year || a.ym[1] !== month) continue;
+      if (s.anchors_fired.includes(a.key) || !a.when(s)) continue;
+      applyEffects(s, typeof a.effect === 'function' ? a.effect(s) : a.effect);
+      s.anchors_fired.push(a.key);
+      anchorEvents.push(a.text);
+    }
+
+    // 5) status machine
+    const transitions = updateStatus(s, year, month, rngFor(seed, t, 'status'));
+
+    // 6) black swan
+    let swanRec = null;
+    if (transitions.length + anchorEvents.length <= 1) {
+      const w = rollBlackSwan(s, year, rngFor(seed, t, 'swan'));
+      if (w) {
+        const eff = w.effect(s, rngFor(seed, t, 'swan-effect')) || {};
+        const extra = eff._text || null;
+        const note = eff.note || null;
+        delete eff._text;
+        delete eff.note;
+        applyEffects(s, eff);
+        s.swan_last[w.key] = t;
+        if (!s.swans_fired.includes(w.key)) s.swans_fired.push(w.key);
+        s.history_marks.push({ turn: t, label: w.name, kind: 'black_swan' });
+        swanRec = { key: w.key, name: w.name, note, extra };
+      }
+    }
+
+    // 7) era boundary
+    const nextTurn = t + 1;
+    if (nextTurn <= LAST_TURN) {
+      const ny = turnToYm(nextTurn)[0];
+      if (eraOfYear(ny) !== s.era) {
+        transitions.push(enterEra(s, eraOfYear(ny)));
+        s.history_marks.push({ turn: nextTurn, label: ERA_INFO[s.era].label, kind: 'era' });
+      }
+    }
+
+    // 8) score, radar
+    s.score_sum += compositeScore(s);
+    s.score_n += 1;
+    const radar = computeRadar(s, year);
+    s.radar = radar;
+
+    // 9) announcements (2–4), never repeating a template used in the last 12 months
+    const annRng = rngFor(seed, t, 'announce');
+    const recent = new Set(recentIds);
+    let fixed = transitions.map((text) => ({ kind: 'EVENT', category: 'status', template_id: null, section: null, text }));
+    if (swanRec) {
+      const tpl = TB.swanTemplate(swanRec.key, recent);
+      const roles = SWAN_BY_KEY[swanRec.key].roles || (eraAtStart === 'III' ? ['player', 'rival'] : ['north', 'south']);
+      const aName = roleName(roles[0], names, annRng);
+      const bName = roleName(roles[1], names, annRng);
+      let text, tid = null;
+      if (tpl) {
+        text = TB.render(tpl, { era: eraAtStart, faction_a: aName, faction_b: bName, delta: 0,
+          partner: partnerFor(s, 'north', annRng) }, annRng);
+        recent.add(tpl.id);
+        tid = tpl.id;
+      } else {
+        text = `${swanRec.name}.`;
+      }
+      if (swanRec.note) text += ` Outcome: ${swanRec.note}.`;
+      if (swanRec.extra) text += ` ${swanRec.extra}`;
+      fixed.push({ kind: 'BLACK SWAN', category: 'black_swan', template_id: tid, section: null, text, swan: swanRec.key });
+    }
+    fixed = fixed.concat(anchorEvents.map((text) => ({ kind: 'EVENT', category: 'anchor', template_id: null, section: null, text })));
+    const overflow = fixed.slice(3).map((f) => f.text);
+    fixed = fixed.slice(0, 3);
+
+    const target = annRng.randint(2, 4);
+    const slots = Math.max(1, target - fixed.length);
+    const candidates = results.map((x) => ({
+      kind: 'OUTCOME', section: x.section, success: x.success, delta: x.delta,
+      priority: [x.pips ? 1 : 0, x.critical || x.fumble ? 1 : 0, x.pips, Math.abs(x.delta)],
+    }));
+    if (Math.abs(dyn.drift) >= 1 && !(eraAtStart === 'III' && isUnified(s) && s.status !== 'border_war')) {
+      candidates.push({ kind: 'EVENT', section: 'MILITARY', success: dyn.drift > 0, delta: Math.abs(dyn.drift),
+        priority: [0, 1, 0, Math.abs(dyn.drift)], rival_move: true });
+    }
+    candidates.sort((a, b) => {
+      for (let i = 0; i < 4; i++) if (a.priority[i] !== b.priority[i]) return b.priority[i] - a.priority[i];
+      return 0;
+    });
+
+    const outcomes = [];
+    for (const c of candidates) {
+      if (outcomes.length >= slots) break;
+      let cats = TB.SECTION_CATEGORIES[eraAtStart][c.section];
+      if (c.rival_move) cats = ['military_clash', ...cats.filter((x) => x !== 'military_clash')];
+      let toneOrder;
+      if (c.success) toneOrder = [['win', 'player']];
+      else if (annRng.random() < 0.5) toneOrder = [['setback', 'player'], ['win', 'rival']];
+      else toneOrder = [['win', 'rival'], ['setback', 'player']];
+      let tpl = null, actor = 'player';
+      for (const [tone, who] of toneOrder) {
+        tpl = TB.pickTemplate(annRng, eraAtStart, cats, [tone], recent);
+        if (tpl) { actor = who; break; }
+      }
+      if (!tpl) continue;
+      let aName, bName, aBloc;
+      if (actor === 'player') {
+        aName = pick(names.player, annRng); bName = pick(names.rival, annRng);
+        aBloc = eraAtStart !== 'III' ? playerBloc(s) : 'north';
+      } else {
+        aName = pick(names.rival, annRng); bName = pick(names.player, annRng);
+        aBloc = other(s.side);
+      }
+      const text = TB.render(tpl, { era: eraAtStart, faction_a: aName, faction_b: bName, delta: c.delta,
+        partner: partnerFor(s, aBloc, annRng) }, annRng);
+      recent.add(tpl.id);
+      outcomes.push({ kind: c.kind, category: tpl.category, template_id: tpl.id, section: c.section, text, success: c.success });
+    }
+    const announcements = fixed.concat(outcomes);
+    // Safety net (unreachable with >= 58 win templates per era, kept so the 2–4 rule can never break).
+    const reports = [
+      `Front report ${ymStr(t)}: ${results.filter((x) => x.success).length} of 5 sections resolved favorably; control stands at ${control(s).toFixed(1)}%.`,
+      `Staff summary ${ymStr(t)}: ${STATUS_LABELS[s.status] || s.status}; war exhaustion ${s.m.exhaustion.toFixed(1)}%, economy ${s.m.economy.toFixed(1)}%.`,
+    ];
+    while (announcements.length < 2) {
+      announcements.push({ kind: 'EVENT', category: 'report', template_id: null, section: null, text: reports.shift() });
+    }
+
+    // 10) advance the calendar
+    s.turn = nextTurn;
+    if (nextTurn > LAST_TURN) {
+      s.finished = true;
+      s.turn = LAST_TURN;
+      const fin = s.score_sum / Math.max(1, s.score_n);
+      s.final = { score: r(fin, 1), grade: grade(fin) };
+      const line = `Campaign complete (2025-12). Final command score ${fin.toFixed(1)} — grade ${grade(fin)}.`;
+      if (announcements.length < 4) announcements.push({ kind: 'EVENT', category: 'final', template_id: null, section: null, text: line });
+      else overflow.push(line);
+    }
+
+    return {
+      turn: t, ym: ymStr(t), era: eraAtStart, era_after: s.era, status_after: s.status, results,
+      reserve: { unspent, exhaustion_relief: r(RESERVE_EXHAUSTION_RELIEF * unspent, 2) },
+      dynamics: { drift: r(dyn.drift, 2), rival_dice: dyn.rival_dice, rival_power: dyn.rival_power, player_power: dyn.player_power },
+      control_before: r(ctlBefore, 1), control_after: r(control(s), 1), black_swan: swanRec, transitions,
+      anchors: anchorEvents, overflow, announcements, dice_used: used, pips: results.reduce((a, x) => a + x.pips, 0),
+      metrics: metricsView(s), radar,
+    };
+  }
+
+  /** FAST-SIM / ADVISOR PLACE: put the highest dice where the weakest section metric is (greedy, deterministic). */
+  function advisorAllocation(s, dice) {
+    const { m, dev } = s;
+    const need = s.era === 'III'
+      ? { MILITARY: 100 - dev.tech, LOGISTICS: 100 - dev.trade, DIPLOMACY: 100 - (m.diplomacy + dev.maritime) / 2,
+        COVERT: 100 - dev.stability, ECONOMY: 100 - dev.gdp }
+      : { MILITARY: (100 - control(s)) * (0.6 + s.intensity), LOGISTICS: 100 - m.logistics,
+        DIPLOMACY: 100 - m.diplomacy, COVERT: m.volatility, ECONOMY: 100 - m.economy };
+    const out = {};
+    const sorted = dice.slice().sort((a, b) => b.value - a.value || (a.die_id < b.die_id ? -1 : 1));
+    for (const d of sorted) {
+      let best = SECTIONS[0];
+      for (const k of SECTIONS) if (need[k] > need[best]) best = k;
+      out[d.die_id] = best;
+      need[best] -= d.value * 6;
+    }
+    return out;
+  }
+
+  // ============================================================================================ persistence
+  const SAVE_VERSION = 1;
+  const KEY_GAME = 'boardcmd.v1.game';
+  const KEY_ARCHIVE = 'boardcmd.v1.archive';
+  const KEY_COUNTER = 'boardcmd.v1.counter';
+
+  /** localStorage when available (private mode / blocked storage falls back to memory for the session). */
+  function browserStorage() {
+    const mem = new Map();
+    let ls = null;
+    try {
+      ls = root.localStorage;
+      const probe = '__boardcmd_probe__';
+      ls.setItem(probe, '1');
+      ls.removeItem(probe);
+    } catch {
+      ls = null;
+    }
+    return {
+      persistent: Boolean(ls),
+      get(k) { try { return ls ? ls.getItem(k) : (mem.has(k) ? mem.get(k) : null); } catch { return mem.get(k) ?? null; } },
+      set(k, v) { if (ls) ls.setItem(k, v); else mem.set(k, v); },
+      remove(k) { try { if (ls) ls.removeItem(k); } catch { /* ignore */ } mem.delete(k); },
+    };
+  }
+
+  function memoryStorage() {
+    const mem = new Map();
+    return {
+      persistent: false,
+      get: (k) => (mem.has(k) ? mem.get(k) : null),
+      set: (k, v) => { mem.set(k, String(v)); },
+      remove: (k) => { mem.delete(k); },
+    };
+  }
+
+  class GameError extends Error {}
+
+  /** The whole game service: same operations the old HTTP API exposed, now in the browser. */
+  class Game {
+    constructor(storage = browserStorage(), options = {}) {
+      this.storage = storage;
+      this.defaults = { seed: 1945, side: 'north', dice: DEFAULT_DICE, ...options };
+      this.save = null;
+      this.saveWarning = null;
+      const raw = storage.get(KEY_GAME);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.version === SAVE_VERSION && parsed.state) this.save = parsed;
+        } catch { /* corrupt save: start fresh */ }
+      }
+      if (!this.save) this.newGame({ seed: this.defaults.seed, side: this.defaults.side, dice: this.defaults.dice });
+    }
+
+    // ------------------------------------------------------------------ persistence
+    persist() {
+      const json = JSON.stringify(this.save);
+      try {
+        this.storage.set(KEY_GAME, json);
+        this.saveWarning = null;
+      } catch {
+        // Quota: keep the newest 1500 announcements and retry once.
+        this.save.ann = this.save.ann.slice(-1500);
+        try {
+          this.storage.set(KEY_GAME, JSON.stringify(this.save));
+          this.saveWarning = 'Storage almost full: the oldest dispatches were trimmed.';
+        } catch {
+          this.saveWarning = 'This browser refused to save; progress lasts only while the tab is open.';
+        }
+      }
+    }
+
+    archive() {
+      try { return JSON.parse(this.storage.get(KEY_ARCHIVE) || '[]'); } catch { return []; }
+    }
+
+    archiveCurrent() {
+      if (!this.save || this.save.turns.length === 0) return;
+      const s = this.save.state;
+      const score = s.score_n ? s.score_sum / s.score_n : compositeScore(s);
+      const list = this.archive().filter((g) => g.id !== this.save.id);
+      list.unshift({ id: this.save.id, seed: s.seed, side: s.side, ym: ymStr(s.turn), finished: s.finished,
+        score: r(score, 1), grade: grade(score), structure: s.structure, saved_at: new Date().toISOString() });
+      try { this.storage.set(KEY_ARCHIVE, JSON.stringify(list.slice(0, 20))); } catch { /* ignore */ }
+    }
+
+    // ------------------------------------------------------------------ games
+    newGame({ seed = null, side = null, dice = null } = {}) {
+      if (this.save) this.archiveCurrent();
+      const sd = seed === null || seed === undefined || seed === ''
+        ? 1 + Math.floor(Math.random() * 2000000000) : Number(seed);
+      if (!Number.isInteger(sd) || sd < 1 || sd > 2000000000) throw new GameError('Seed must be a whole number from 1 to 2000000000.');
+      const sideV = (side || this.defaults.side || 'north').toLowerCase();
+      if (sideV !== 'north' && sideV !== 'south') throw new GameError("side must be 'north' or 'south'");
+      const n = Number(dice ?? this.defaults.dice);
+      if (!(n >= MIN_DICE && n <= MAX_DICE)) throw new GameError(`dice must be between ${MIN_DICE} and ${MAX_DICE}`);
+      const state = initialState(sd, sideV, n);
+      state.radar = computeRadar(state, START_YEAR);
+      state.opening = metricsView(state);
+      let counter = Number(this.storage.get(KEY_COUNTER) || 0) + 1;
+      try { this.storage.set(KEY_COUNTER, String(counter)); } catch { counter = Date.now(); }
+      const names = factions(state, START_YEAR);
+      this.save = {
+        version: SAVE_VERSION, id: counter, created: new Date().toISOString(), state,
+        dice: rollPool(state, 0), turns: [], ann: [], last: null, nextAnn: 1,
+      };
+      const brief = [
+        `New campaign (seed ${sd}). You command ${names.player[0]} against ${names.rival[0]}. Month 1945-09, ERA I: First Indochina War.`,
+        'Each month: tap a die, then tap a section to commit it (tap a committed die to return it). Spend any, all or zero dice, then END TURN. Unspent dice ease exhaustion.',
+      ];
+      brief.forEach((text, i) => this.save.ann.push({ id: this.save.nextAnn++, turn: -1, ym: ymStr(0), ord: i,
+        kind: 'BRIEFING', category: 'briefing', template_id: null, section: null, success: null, text }));
+      this.persist();
+      return this.view();
+    }
+
+    games() {
+      return this.archive();
+    }
+
+    // ------------------------------------------------------------------ dice
+    pool() {
+      return this.save.dice.map((d) => ({ ...d }));
+    }
+
+    assign(dieId, section) {
+      if (this.save.state.finished) throw new GameError('The campaign is over; start a NEW GAME.');
+      let sec = section;
+      if (sec !== null && sec !== undefined) {
+        sec = String(sec).toUpperCase();
+        if (!SECTIONS.includes(sec)) throw new GameError(`unknown section ${sec}`);
+      } else sec = null;
+      const die = this.save.dice.find((d) => d.die_id === dieId);
+      if (!die) throw new GameError(`die ${dieId} is not in this month's pool`);
+      die.section = sec;
+      this.persist();
+      return this.view();
+    }
+
+    clear() {
+      for (const d of this.save.dice) d.section = null;
+      this.persist();
+      return this.view();
+    }
+
+    setAllocation(allocation) {
+      const ids = new Set(this.save.dice.map((d) => d.die_id));
+      const unknown = Object.keys(allocation).filter((k) => !ids.has(k));
+      if (unknown.length) throw new GameError(`dice not in this month's pool: ${unknown.sort().join(', ')}`);
+      for (const d of this.save.dice) {
+        let sec = allocation[d.die_id];
+        if (sec !== null && sec !== undefined) {
+          sec = String(sec).toUpperCase();
+          if (!SECTIONS.includes(sec)) throw new GameError(`unknown section ${sec}`);
+        } else sec = null;
+        d.section = sec;
+      }
+    }
+
+    // ------------------------------------------------------------------ turns
+    recentTemplateIds(turn) {
+      const out = new Set();
+      for (let i = this.save.ann.length - 1; i >= 0; i--) {
+        const a = this.save.ann[i];
+        if (a.turn < turn - NO_REPEAT_MONTHS) break;
+        if (a.turn < turn && a.template_id) out.add(a.template_id);
+      }
+      return out;
+    }
+
+    resolveOne(allocation) {
+      const sv = this.save;
+      const s = sv.state;
+      if (allocation) this.setAllocation(allocation);
+      const res = resolveMonth(s, sv.dice, this.recentTemplateIds(s.turn));
+      const mm = res.metrics;
+      sv.turns.push({ t: res.turn, ym: res.ym, era: res.era, st: s.status, du: res.dice_used, p: res.pips,
+        c: mm.territorial_control, l: mm.logistics_index, e: mm.economic_vitality, a: mm.war_exhaustion });
+      res.announcements.forEach((a, i) => sv.ann.push({ id: sv.nextAnn++, turn: res.turn, ym: res.ym, ord: i, kind: a.kind,
+        category: a.category || null, template_id: a.template_id || null, section: a.section || null,
+        success: a.success === undefined || a.success === null ? null : Boolean(a.success), text: a.text }));
+      sv.last = res;
+      if (!s.finished) sv.dice = rollPool(s, s.turn);
+      return res;
+    }
+
+    endTurn(allocation = null) {
+      if (this.save.state.finished) throw new GameError('The campaign is over (2025-12 resolved); start a NEW GAME.');
+      const res = this.resolveOne(allocation);
+      if (this.save.state.finished) this.archiveCurrent();
+      this.persist();
+      return { resolution: res, game: this.view() };
+    }
+
+    /** Resolve `months` turns: month 1 keeps dice already placed; later months use the advisor or commit nothing. */
+    fastSim(months, strategy = 'advisor') {
+      if (strategy !== 'advisor' && strategy !== 'hold') throw new GameError("strategy must be 'advisor' or 'hold'");
+      const n = Math.max(1, Math.min(MAX_FAST_SIM_MONTHS, Math.floor(Number(months) || 1)));
+      const summary = [];
+      for (let i = 0; i < n; i++) {
+        const s = this.save.state;
+        if (s.finished) break;
+        let allocation;
+        if (i === 0 && this.save.dice.some((d) => d.section)) allocation = null;
+        else if (strategy === 'advisor') allocation = advisorAllocation(s, this.save.dice);
+        else allocation = {};
+        const res = this.resolveOne(allocation);
+        summary.push({ ym: res.ym, wins: res.results.filter((x) => x.success).length, control: res.control_after,
+          swan: res.black_swan ? res.black_swan.name : null, transitions: res.transitions });
+      }
+      if (this.save.state.finished) this.archiveCurrent();
+      this.persist();
+      return { months: summary.length, strategy, summary, game: this.view() };
+    }
+
+    advisor() {
+      return advisorAllocation(this.save.state, this.save.dice);
+    }
+
+    // ------------------------------------------------------------------ views
+    feed(limit = 40) {
+      const out = [];
+      const ann = this.save.ann;
+      // newest month first, in-month order preserved
+      let i = ann.length - 1;
+      while (i >= 0 && out.length < limit) {
+        const turn = ann[i].turn;
+        let j = i;
+        while (j >= 0 && ann[j].turn === turn) j--;
+        for (let k = j + 1; k <= i && out.length < limit; k++) out.push({ ...ann[k] });
+        i = j;
+      }
+      return out;
+    }
+
+    history() {
+      return this.save.turns.map((h) => ({ turn: h.t, ym: h.ym, era: h.era, status: h.st, dice_used: h.du, pips: h.p,
+        metrics: { territorial_control: h.c, logistics_index: h.l, economic_vitality: h.e, war_exhaustion: h.a } }));
+    }
+
+    charts() {
+      const s = this.save.state;
+      const o = s.opening || metricsView(initialState(s.seed, s.side, s.dice_count));
+      const points = [{ i: 0, ym: 'start', label: `${ymStr(0)} (start)`, control: o.territorial_control,
+        logistics: o.logistics_index, economy: o.economic_vitality, attrition: o.war_exhaustion, pips: 0, dice_used: 0, era: 'I' }];
+      for (const h of this.save.turns) {
+        points.push({ i: h.t + 1, ym: h.ym, label: h.ym, control: h.c, logistics: h.l, economy: h.e, attrition: h.a,
+          pips: h.p, dice_used: h.du, era: h.era });
+      }
+      return {
+        points, total_months: TOTAL_MONTHS,
+        eras: [{ era: 'I', from: 0, to: turnOf(1955, 1) }, { era: 'II', from: turnOf(1955, 1), to: turnOf(1976, 1) },
+          { era: 'III', from: turnOf(1976, 1), to: TOTAL_MONTHS }],
+        marks: (s.history_marks || []).slice(-80),
+        series: [
+          { key: 'control', label: 'Control', color: '#d95926' },
+          { key: 'logistics', label: 'Logistics', color: '#3987e5' },
+          { key: 'economy', label: 'Economy', color: '#199e70' },
+          { key: 'attrition', label: 'Attrition', color: '#9085e9' },
+        ],
+      };
+    }
+
+    view() {
+      const sv = this.save;
+      const s = sv.state;
+      const pool = this.pool();
+      const [year, month] = turnToYm(s.turn);
+      const sections = sectionView(s).map((sec) => {
+        const mine = pool.filter((d) => d.section === sec.key);
+        const o = sectionOdds(sec.base, mine.map((d) => d.value));
+        return { ...sec, boosted: o.boosted, pips: o.pips, synergy: o.synergy, capped: o.capped, dice: mine };
+      });
+      const names = factions(s, year);
+      const score = s.score_n ? s.score_sum / s.score_n : compositeScore(s);
+      return {
+        game: { id: sv.id, seed: s.seed, side: s.side, dice_count: s.dice_count, finished: s.finished,
+          final: s.final || null, persistent: Boolean(this.storage.persistent), save_warning: this.saveWarning },
+        clock: { turn: s.turn, turn_number: s.turn + 1, ym: ymStr(s.turn), year, month, total_months: TOTAL_MONTHS,
+          resolved: sv.turns.length, era: s.era, ...ERA_INFO[s.era] },
+        status: { key: s.status, label: STATUS_LABELS[s.status] || s.status, structure: s.structure,
+          structure_label: STRUCTURE_LABELS[s.structure] || s.structure, line: s.line,
+          settlement: s.flags.settlement, era2_outcome: s.flags.era2_outcome,
+          us_intervention: Boolean(s.flags.us_intervention), intensity: r(s.intensity * 100, 1) },
+        factions: { player: names.player[0], rival: names.rival[0] },
+        metrics: metricsView(s),
+        score: { value: r(score, 1), grade: grade(score) },
+        pressure: Object.fromEntries(Object.entries(s.pressure).map(([k, v]) => [k, r(v, 3)])),
+        dice: pool,
+        unassigned: pool.filter((d) => !d.section),
+        sections,
+        odds_rules: ODDS_RULES,
+        last_resolution: sv.last,
+        feed: this.feed(24),
+        radar: s.radar || computeRadar(s, year),
+      };
+    }
+  }
+
+  BC.engine = {
+    Rng, rngFor, START_YEAR, START_MONTH, END_YEAR, END_MONTH, TOTAL_MONTHS, LAST_TURN, NO_REPEAT_MONTHS,
+    turnToYm, ymStr, turnOf, eraOfYear, ERA_INFO, SECTIONS, SECTION_INFO, ODDS_RULES, MIN_DICE, MAX_DICE,
+    DEFAULT_DICE, MAX_FAST_SIM_MONTHS, sectionOdds, STATUS_LABELS, STRUCTURE_LABELS, RADAR_AXES, SWANS, ANCHORS,
+    initialState, rollPool, sectionBase, control, factions, resolveMonth, advisorAllocation, computeRadar,
+    metricsView, grade, browserStorage, memoryStorage, Game, GameError,
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,11 @@
+# Local runtime leftovers (never published)
+data/
+.venv/
+__pycache__/
+*.py[cod]
+.tmp/
+
+# Editors / tooling
+.idea/
+.vscode/
+.claude/settings.local.json

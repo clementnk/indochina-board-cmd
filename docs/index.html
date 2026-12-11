@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0b0d10">
+  <meta name="color-scheme" content="dark">
+  <title>BOARD_CMD // 1945–2025</title>
+  <meta name="description" content="INDOCHINA-2025 // BOARD_CMD: a fast, zero-AI, browser-only monthly dice-allocation strategy board game spanning September 1945 to December 2025.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b0d10'/%3E%3Crect x='3' y='3' width='10' height='10' rx='2' fill='none' stroke='%23d95926' stroke-width='1.4'/%3E%3Ccircle cx='6' cy='6' r='1.1' fill='%23e6edf3'/%3E%3Ccircle cx='10' cy='10' r='1.1' fill='%23e6edf3'/%3E%3C/svg%3E">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="BOARD_CMD">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png">
+  <link rel="stylesheet" href="./assets/css/style.css?v=3">
+</head>
+<body>
+  <a class="skip" href="#tray">Skip to dice tray</a>
+
+  <header class="hdr" id="hdr">
+    <div class="hdr-row">
+      <h1 class="brand"><span class="brand-a">INDOCHINA-2025</span><span class="brand-b">// BOARD_CMD</span></h1>
+      <div class="hdr-actions" role="group" aria-label="Game controls">
+        <button class="btn" id="btnNew" type="button">[ NEW GAME ]</button>
+        <button class="btn" id="btnSimQ" type="button" title="Fast-sim 3 months (advisor places your dice)">[ 1Q FAST-SIM ]</button>
+        <button class="btn" id="btnSimY" type="button" title="Fast-sim 12 months (advisor places your dice)">[ 1Y FAST-SIM ]</button>
+      </div>
+    </div>
+    <dl class="stats" aria-label="Campaign status">
+      <div class="stat stat-month"><dt>MONTH</dt><dd id="stMonth">1945-09</dd></div>
+      <div class="stat"><dt>ERA</dt><dd><span class="era-badge" id="stEra">ERA I</span></dd></div>
+      <div class="stat"><dt>TURN</dt><dd id="stTurn">1 / 964</dd></div>
+      <div class="stat"><dt>CONTROL</dt><dd id="stControl">—</dd></div>
+      <div class="stat"><dt>ECONOMY</dt><dd id="stEconomy">—</dd></div>
+      <div class="stat"><dt>SCORE</dt><dd id="stScore">—</dd></div>
+    </dl>
+    <p class="status-line" id="statusLine">Loading the board…</p>
+  </header>
+
+  <main class="board" id="board">
+    <!-- ============================================================ dice tray & sections -->
+    <section class="col col-play" aria-labelledby="trayTitle">
+      <div class="panel tray-panel">
+        <div class="panel-head">
+          <h2 class="panel-title" id="trayTitle">DICE POOL</h2>
+          <span class="panel-meta" id="trayMeta">—</span>
+        </div>
+        <p class="hint" id="trayHint">Tap a die, then tap a section. Tap a committed die to return it.</p>
+        <div class="tray" id="tray" role="listbox" aria-label="Unassigned dice" tabindex="-1"></div>
+        <div class="tray-tools">
+          <button class="btn btn-small" id="btnAutoPlace" type="button">[ ADVISOR PLACE ]</button>
+          <button class="btn btn-small" id="btnClear" type="button">[ RETURN ALL ]</button>
+        </div>
+      </div>
+
+      <div class="sections" id="sections" aria-label="Theater sections"></div>
+
+      <div class="endbar" id="endbar">
+        <div class="endbar-info" id="endbarInfo">0 dice committed</div>
+        <button class="btn btn-end" id="btnEnd" type="button">[ END TURN → NEXT MONTH ]</button>
+      </div>
+    </section>
+
+    <!-- ============================================================ monthly dispatch -->
+    <section class="col col-feed" aria-labelledby="feedTitle">
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title" id="feedTitle">MONTHLY DISPATCH</h2>
+          <button class="btn btn-small btn-toggle" id="btnCipher" type="button" aria-pressed="false" title="Scramble dispatches until tapped or hovered">[ CIPHER: OFF ]</button>
+        </div>
+        <div class="results" id="results" aria-label="Last month's section results"></div>
+        <div class="feed" id="feed" role="log" aria-live="polite"></div>
+        <button class="btn btn-small btn-more" id="btnMore" type="button">[ LOAD OLDER MONTHS ]</button>
+      </div>
+    </section>
+
+    <!-- ============================================================ telemetry -->
+    <section class="col col-intel" aria-label="Telemetry">
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">CAMPAIGN TIMELINE</h2>
+          <div class="seg" role="group" aria-label="Chart range" id="rangeSeg">
+            <button class="seg-btn" type="button" data-range="24" aria-pressed="true">24M</button>
+            <button class="seg-btn" type="button" data-range="120" aria-pressed="false">10Y</button>
+            <button class="seg-btn" type="button" data-range="all" aria-pressed="false">ALL</button>
+          </div>
+        </div>
+        <div class="legend" id="chartLegend"></div>
+        <div class="chart-wrap" id="chartWrap">
+          <svg class="chart" id="lineChart" role="img" aria-label="Campaign line chart of control, logistics, economy and attrition with dice-intervention markers"></svg>
+          <div class="tip" id="chartTip" hidden></div>
+        </div>
+        <details class="table-view">
+          <summary>Table view</summary>
+          <div class="table-scroll"><table id="chartTable"></table></div>
+        </details>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">STRATEGIC POWER RADAR</h2>
+          <span class="panel-meta">11 axes</span>
+        </div>
+        <div class="legend" id="radarLegend"></div>
+        <div class="radar-wrap" id="radarWrap">
+          <svg class="radar" id="radarChart" role="img" aria-label="Eleven-axis strategic power radar, player versus rival"></svg>
+          <div class="tip" id="radarTip" hidden></div>
+        </div>
+        <details class="table-view">
+          <summary>Table view</summary>
+          <div class="table-scroll"><table id="radarTable"></table></div>
+        </details>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">THEATER METRICS</h2>
+          <span class="panel-meta" id="metricsMeta">—</span>
+        </div>
+        <div class="metrics" id="metrics"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span id="footGame">game —</span>
+    <span>zero-AI · runs in your browser · saved locally</span>
+  </footer>
+
+  <!-- ============================================================ new game dialog -->
+  <div class="overlay" id="newOverlay" hidden>
+    <form class="dialog" id="newForm" role="dialog" aria-modal="true" aria-labelledby="newTitle">
+      <h2 class="panel-title" id="newTitle">NEW GAME</h2>
+      <fieldset class="field">
+        <legend>Command</legend>
+        <label class="radio"><input type="radio" name="side" value="north" checked> <span>Northern / Revolutionary bloc (Viet Minh → DRV)</span></label>
+        <label class="radio"><input type="radio" name="side" value="south"> <span>Southern / Western bloc (French Union → RVN)</span></label>
+      </fieldset>
+      <label class="field">
+        <span class="field-label">Seed (blank = random)</span>
+        <input class="input" type="number" name="seed" min="1" max="2000000000" inputmode="numeric" placeholder="random">
+      </label>
+      <label class="field">
+        <span class="field-label">Dice per month</span>
+        <select class="input" name="dice">
+          <option value="3">3</option><option value="4">4</option><option value="5" selected>5 (default)</option>
+          <option value="6">6</option><option value="7">7</option><option value="8">8</option>
+        </select>
+      </label>
+      <div class="dialog-actions">
+        <button class="btn" type="button" id="btnNewCancel">[ CANCEL ]</button>
+        <button class="btn btn-end" type="submit">[ START 1945-09 ]</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <!-- Classic scripts, loaded in numeric order, sharing window.BC. Works on GitHub Pages and from file://. -->
+  <script src="./assets/js/01-templates.js?v=3"></script>
+  <script src="./assets/js/02-engine.js?v=3"></script>
+  <script src="./assets/js/03-charts.js?v=3"></script>
+  <script src="./assets/js/04-cipher.js?v=3"></script>
+  <script src="./assets/js/05-app.js?v=3"></script>
+</body>
+</html>

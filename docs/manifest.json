@@ -1,0 +1,15 @@
+{
+  "name": "INDOCHINA-2025 // BOARD_CMD",
+  "short_name": "BOARD_CMD",
+  "description": "Zero-AI monthly dice-allocation strategy board game, September 1945 to December 2025.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
+  "icons": [
+    { "src": "./assets/icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "./assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
