@@ -4,9 +4,59 @@
 **Status:** live at https://clementnk.github.io/indochina-board-cmd/
 * The game is now a static site in `docs/`, publishable on GitHub Pages the same way as ATC-WG-021226.
 * The Python/FastAPI server, `.venv`, launchers, requirements and old runtime data were deleted.
-* `scripts/verify_boardgame_sim.py` passes 194/194 checks.
+* `scripts/verify_boardgame_sim.py` passes 213/213 checks.
 
-## 0. Latest: dynamic history and dynamic heroes (2026-12-11)
+## 0. Latest: weather and heroes in battle (2026-12-11)
+
+* **Weather** is rolled each month per climate region from real seasonal weights. It shifts the section odds in
+  the player's home region, drains forces, and changes battle strength (attack/defend, air power). It is shown in a
+  header strip, as map badges, on section cards and in each battle log.
+* **Heroes go to the front:** fighters usually, others only when brave. Each adds a large bonus and risks being
+  killed, wounded or captured. MAY FIGHT / KEEP SAFE per hero.
+* **Verified:**
+  * The verifier passes 213/213. New checks: seasons, odds consistency, weather in every battle, heroes clearly
+    stronger (61.6 vs 37.3 in the same battle), KEEP SAFE, heroes can fall.
+  * The in-browser script passed with no JS errors.
+  * Screenshots were checked: the weather strip, hero toggles, and a battle under a typhoon with two heroes.
+* **Test fixes:**
+  * the odds checks now include the weather term;
+  * the rival-adapts scenario now forces a live front (`north_share = 55`);
+  * the relations tolerance is now 25;
+  * result variety is checked across all advisor campaigns combined.
+
+## 0a. War (provinces, forces, battles, orders, requests, support) (2026-12-11)
+
+* **Provinces:** 8 Vietnamese bands and 2 Lao provinces, each with northern control f. The northern share is now
+  derived from them, kept in step both ways by `syncProvinces` and `shareFromProvinces`. The map draws ownership
+  per province and marks this month's battles with ⚔.
+* **Forces:** MEN, ARMS, SUPPLY and SUPPORT gauges. Only dice refill them; upkeep and battles drain them.
+* **Orders and battles:**
+  * The player picks ATTACK (target auto or chosen), DEFEND (province or auto) or HOLD.
+  * The rival attacks historical targets on the rails and weak spots off-road. Province-bound ops (Lea, Tet,
+    Easter…) are fought as battles.
+  * Battles have up to 6 timed rounds, allies on both sides (by relations, support or home ground), and end in
+    win, loss or draw.
+* **Allies:** SUPPORT or IGNORE per faction; allies send requests (defend, attack, supply) answered by ACCEPT or
+  DECLINE.
+* **UI:**
+  * a COMMAND panel with gauges, orders, a strength estimate and requests;
+  * a 5 s resolving screen;
+  * news cards revealed one by one;
+  * animated battle cards with two strength bars, participants, the timed log and the result.
+* **Measured:**
+  * Advisor play wins about 91% of its battles and zero-dice play 0%: its gauges drain to 0, the intended "spend
+    dice to rebuild".
+  * Battles per campaign: 18–45. Many wars end early because one side breaks through.
+* **Verified:**
+  * The verifier passes 206/206. New checks: provinces always add up to the share, battles in timed rounds with
+    allies, good play wins more, dice refill the gauges, ATTACK starts a battle, declining a request costs
+    relations, SUPPORT costs supply.
+  * An in-browser script passed 23/23 with no JS errors. It covered the 5 s resolving screen, staged reveal, the
+    battle log playing line by line, the result banner, the map marker, SUPPORT, SKIP, and an ally request
+    answered.
+* **Tuning knobs:** `pAtk` in `warMonth`, the strength formulas, `LOADING_MS`, `REVEAL_*_MS`.
+
+## 0a. Dynamic history and dynamic heroes (2026-12-11)
 
 * **History drift** (`state.drift`, 0–100, shown under the header and on the map cartouche) measures how far the
   campaign has left real history. Under 15 history plays as written (dates shift ±1–3 months per game). Above it,
@@ -173,7 +223,7 @@ the Start Menu shortcuts are gone too. The leftover `data/` folder in this repo 
 
 ## 2. Verified state (what was actually run)
 
-Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 194/194 checks passed** (about 30 s).
+Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 213/213 checks passed** (about 70 s).
 It uses Python 3.15 (stdlib only) and Node 26. Nothing else was run: no browser, no Playwright and no server.
 
 * **Lean repo:** the repo holds only `docs/`, the two scripts, the docs files and `.gitignore`. There are no

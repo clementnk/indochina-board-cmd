@@ -53,6 +53,60 @@ The game is laid out like a tabletop board, with five tabs (a bottom bar on phon
 dispatches as event cards (enemy operations, orders, decision points, heroes, relations, history, black swans). It
 also lists anything due in the new month. Read it, then tap **TO THE BOARD**.
 
+## War: provinces, forces and battles
+
+Vietnam's eight map bands and Upper and Lower Laos are **provinces**. Each one is held by one side or contested, and
+battles change their hands.
+
+* **Forces.** The COMMAND panel shows four gauges, each refilled by dice on one section:
+  * **MEN** by MILITARY;
+  * **ARMS** by ECONOMY;
+  * **SUPPLY** by LOGISTICS;
+  * **SUPPORT** by DIPLOMACY.
+
+  Only committed dice refill a gauge. Monthly upkeep and every battle drain them, so a long war means putting dice
+  back into those sections.
+* **Your order each month:**
+  * **⚔ ATTACK** a province you don't fully hold. The best target is picked automatically, or choose one. It costs
+    supply and arms up front.
+  * **🛡 DEFEND** a province: it fights much harder if the enemy strikes there. "Auto" defends the most threatened one.
+  * **⏸ HOLD.**
+
+  Your MILITARY section's percentage multiplies your battle strength. The panel shows your strength against the
+  enemy's before you commit.
+* **The enemy attacks too.** While you stay close to history it goes for the historical targets: the Delta and the
+  Viet Bac in the 1940s, Upper Laos and Dien Bien Phu in 1953–54, the Highlands, Quang Tri and Saigon in the 1960s
+  and 70s. Enemy operations such as Operation Lea, the Tet offensive or the Easter Offensive are fought as battles
+  in their province. Off-road, the enemy hunts for your weakest front, and attacks come more often as history drifts.
+* **Battles** are fought in timed rounds (Day 1 05:30 …). Allied factions can join your side, and factions at war
+  with you join the enemy's. A battle ends in victory, defeat or stalemate. The winner takes or keeps the province,
+  both sides lose strength, and your gauges drain.
+* **Allies.** In the FACTIONS tab, set each faction to **SUPPORT** (1.5 SUPPLY a month; relations rise and it fights
+  harder beside you) or **IGNORE**. Factions whose relations sink to AT WAR fight against you.
+* **Requests.** Allies ask for help: defend their province, a joint attack, or supplies. **ACCEPT** or **DECLINE**
+  in the COMMAND panel or the Backlog. Accepted battles are fought beside them. Declining costs relations; ignoring a
+  request costs more.
+* **Pacing.** After END TURN the month resolves behind a 5-second "Resolving…" screen. Then the news cards appear
+  one by one, and each battle plays out with live strength bars and a scrolling log. Tap **SKIP** to see everything
+  at once.
+
+## Weather
+
+Each month the north, the center and the south get their own weather, following Vietnam's real seasons:
+
+* the north has winter drizzle and fog (crachin), a hot season, then summer rain, floods and typhoons;
+* the central coast has an autumn typhoon and flood season;
+* the south has monsoon rain from May to October and a dry season from November to April.
+
+The weather is shown under the header and on the map before you commit your dice. It changes how things go:
+
+* **Your sections:** the weather in your home region shifts the odds. For example, monsoon rain gives LOGISTICS −6%,
+  MILITARY −3% and COVERT +3%; fog gives COVERT +6%; floods give ECONOMY and LOGISTICS −8%; a dry season gives
+  LOGISTICS +4%.
+* **Your forces:** rain, floods and typhoons drain extra SUPPLY, and typhoons also drain ARMS.
+* **Battles:** rain, floods and typhoons blunt attacks and ground aircraft; fog favours the attacker; clear skies
+  favour the side with air power. Each battle log opens with the weather over the field.
+
 ## History drift: a world that keeps changing
 
 The **HISTORY DRIFT** bar at the top measures how far your campaign has left real history, from 0% to 100%.
@@ -82,6 +136,14 @@ Up to three heroes serve you at once, and who they are is dynamic.
   * a random best section, a career length and a short bio;
   * a brilliant (critical) success can bring someone forward, and so can a faction you win over, whose people join
     you.
+
+**Heroes in battle.** When a battle is fought, your heroes may go to the front.
+
+* Fighters (MILITARY or COVERT specialists, field commanders, agents) usually go. Others go only if they are brave;
+  each hero has a courage rating.
+* Each hero at the front makes your side much stronger: +18% for a fighter, +8% otherwise.
+* They may be **killed, wounded or captured**, more likely in a defeat or a long fight.
+* Tap **KEEP SAFE** on a hero to keep them out of combat, or **MAY FIGHT** to let them go.
 
 * Each month each hero rolls a **gold D20**. Its die can be committed to **any of the five sections**, like a
   normal die. It adds **+1% per 2 points** there, and **+5% more** in the hero's best section. Each hero card

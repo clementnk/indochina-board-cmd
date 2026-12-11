@@ -111,7 +111,7 @@
   };
 
   /** Positive-outcome probability for a section given its base % and the pip values of the dice committed. */
-  function sectionOdds(base, values, heroBonusPct = 0) {
+  function sectionOdds(base, values, heroBonusPct = 0, weatherPct = 0) {
     const vals = values.map(Number).sort((a, b) => b - a);
     const pips = vals.reduce((a, b) => a + b, 0);
     let synergy = 0;
@@ -120,9 +120,9 @@
       if (new Set(vals).size < vals.length) synergy += DOUBLES_BONUS;
       if (vals[0] + vals[1] >= 11) synergy += HIGH_PAIR_BONUS;
     }
-    const raw = base + PIP_BONUS * pips + synergy + heroBonusPct;
-    return { base, boosted: Math.min(ODDS_CAP, raw), raw, pips, dice: vals.length, synergy, hero: heroBonusPct,
-      capped: raw > ODDS_CAP };
+    const raw = base + PIP_BONUS * pips + synergy + heroBonusPct + weatherPct;
+    return { base, boosted: Math.max(5, Math.min(ODDS_CAP, raw)), raw, pips, dice: vals.length, synergy, hero: heroBonusPct,
+      weather: weatherPct, capped: raw > ODDS_CAP };
   }
 
   // ============================================================================================ labels
@@ -178,7 +178,8 @@
   // Faction data, agendas, decision points and the rival playbook live in 02-factions.js (BC.factions).
   const { FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, IMPROVISED_OPS, ACTORS, PATRONS, REL_START, REL_ERA3,
     REL_EVENTS, HEROES, HERO_FATES, DRIFT_RAILS, HIST_SHARE, CORE_ANCHORS, NAMES, CULTURES, ROLES, SPEC_PHRASE, HERO_EXITS,
-    ORDER_TEMPLATES, ORDER_PLACES, OP_NAMES, REL_INCIDENTS } = BC.factions;
+    ORDER_TEMPLATES, ORDER_PLACES, OP_NAMES, REL_INCIDENTS, PROVINCES, HIST_TARGETS, BATTLE_TEXT, REQUESTS, OP_PROVINCE,
+    WEATHER, CLIMATE, PROVINCE_CLIMATE, HERO_BATTLE_TEXT } = BC.factions;
   const factionKey = (s) => (s.faction && FACTIONS[s.faction] ? s.faction : DEFAULT_FACTION[s.side] || 'viet_minh');
   const factionOf = (s) => FACTIONS[factionKey(s)];
   /** Flag of the force the player commands now: the faction's flag, or the governing state's flag in Era III. */
@@ -346,6 +347,7 @@
       heroes: { roster: {}, dice: [] },
       drift: 0,
       dyn: null,
+      war: null,
       swan_last: {},
       swans_fired: [],
       anchors_fired: [],
@@ -1458,6 +1460,7 @@
         type: h.type, bio: h.bio, kind: h.generated ? 'rising' : 'historical', status: st.status, fate: st.fate || null,
         joined: ymStr(st.joined), left: st.left !== undefined ? ymStr(st.left) : null, until: ymStr(Math.min(LAST_TURN, until)),
         until_turn: until, die, risk: st.status === 'active' ? r(heroRisk(s, k, die) * 100, 1) : null,
+        keep_safe: Boolean(st.keepSafe), fits_battle: heroFits(h), brave: st.status === 'active' ? heroBrave(s, k) : null,
         bonus: die && die.section ? heroBonus(s, k, die.value, die.section) : null };
     };
     const all = Object.entries(hs.roster).map(([k, st]) => row(k, st));
@@ -1550,11 +1553,511 @@
       if (end - t <= 12) add('hero', `${hv.name} leaves soon`, end + 1, `Make use of ${hv.name} (${hv.spec}) while they serve.`, 'Their time in history ends.', { hero: hv.key });
       if (hv.die && hv.die.value === 1) add('hero', `${hv.name} is exposed`, t, 'A natural 1 this month: keep this hero uncommitted to avoid a much higher loss risk.', 'Committed, they may be lost for good.', { hero: hv.key });
     }
+    for (const q of ensureWar(s).requests) {
+      if (q.status === 'open') {
+        add('request', `${cap(actorInfo(q.actor).name)} asks for help`, q.due, q.text,
+          'Ignored, they fight alone and relations fall (−10). Declining costs −6.', { id: q.id, type: q.type, actor: q.actor });
+      } else if (q.status === 'accepted') {
+        add('request', `You promised to help ${actorInfo(q.actor).name}`, s.turn, `Your forces join them at ${PROV_BY_KEY[q.prov].label} this month.`,
+          'The battle is fought when you end the turn.', { id: q.id, type: q.type, actor: q.actor, accepted: true });
+      }
+    }
     if (s.structure === 'colonial' && s.era === 'I') add('era', 'Forced settlement', turnOf(1954, 7), 'Gain ground before the great powers impose a settlement.', 'The current front decides the settlement.');
     if (s.era === 'I') add('era', 'Era II begins', turnOf(1955, 1), 'The settlement sets the structure for twenty years.', '');
     if (s.era === 'II' && year >= 1974) add('era', 'Era III begins', turnOf(1976, 1), 'The war ends; the sections turn to development.', 'Whatever holds in 1975 decides the post-war world.');
     items.sort((a, b) => a.months - b.months);
     return items;
+  }
+
+  // ============================================================================================ weather
+  // Rolled at the start of each month for the north, central and south climate regions (CLIMATE), so the player sees
+  // it before committing dice. It shifts section odds in the player's home region, drains forces, and changes battle
+  // strength (attack/defend, and the side with air power).
+  function ensureWeather(s) {
+    const t = s.turn;
+    if (s.weather && s.weather.turn === t) return s.weather;
+    const month = turnToYm(t)[1];
+    const w = { turn: t };
+    for (const reg of Object.keys(CLIMATE)) {
+      const row = CLIMATE[reg].find(([ms]) => ms.includes(month))[1];
+      const rng = rngFor(s.seed, t, `weather:${reg}`);
+      let p = rng.random() * Object.values(row).reduce((a, b) => a + b, 0);
+      w[reg] = Object.keys(row)[0];
+      for (const [k, wt] of Object.entries(row)) { p -= wt; if (p <= 0) { w[reg] = k; break; } }
+    }
+    s.weather = w;
+    return w;
+  }
+  const homeRegion = (s) => (playerBloc(s) === 'north' ? 'north' : 'south');
+  function weatherPct(s, sec) {
+    const w = ensureWeather(s);
+    return (WEATHER[w[homeRegion(s)]].sec || {})[sec] || 0;
+  }
+  /** Which side has air power over the battlefield (weather can ground it). */
+  function airSide(s) {
+    const year = turnToYm(s.turn)[0];
+    if (s.era === 'II' && s.flags.us_intervention) return 'south';
+    if (s.era === 'I' && year >= 1950) return 'south';
+    return null;
+  }
+  function weatherView(s) {
+    const w = ensureWeather(s);
+    const regions = Object.fromEntries(Object.keys(CLIMATE).map((reg) => [reg, { type: w[reg], ...WEATHER[w[reg]] }]));
+    return { regions, home: homeRegion(s), sec: Object.fromEntries(SECTIONS.map((k) => [k, weatherPct(s, k)])) };
+  }
+
+  // ------------------------------------------------------------------ heroes in battle
+  /** A hero's courage (0-1), fixed per game: field and covert people are braver on average. */
+  function heroBrave(s, k) {
+    const st = ensureHeroes(s).roster[k];
+    if (st.brave === undefined) {
+      const h = heroInfo(s, k);
+      const base = rngFor(s.seed, 0, `brave:${k}`).random();
+      st.brave = r(h.type === 'field' || h.type === 'covert' ? 0.45 + 0.55 * base : base * 0.8, 2);
+    }
+    return st.brave;
+  }
+  const heroFits = (h) => h.spec === 'MILITARY' || h.spec === 'COVERT' || h.type === 'field' || h.type === 'covert';
+  /** Heroes who go to the front: fighters usually, others only if brave; never those marked KEEP SAFE. Max 2. */
+  function heroBattleJoin(s, rng) {
+    const out = [];
+    for (const k of heroActiveKeys(s)) {
+      if (out.length >= 2) break;
+      const st = ensureHeroes(s).roster[k];
+      if (st.keepSafe) continue;
+      const h = heroInfo(s, k);
+      const fit = heroFits(h);
+      const brave = heroBrave(s, k);
+      if (rng.random() < (fit ? 0.45 + 0.4 * brave : 0.04 + 0.22 * brave)) {
+        out.push({ key: k, name: h.name, role: h.role, fit, bonus: fit ? 0.18 : 0.08, fate: null });
+      }
+    }
+    return out;
+  }
+  /** After a battle: each hero who fought may be killed, wounded or captured (worse in a defeat or a long fight). */
+  function heroesAfterBattle(s, b, rng) {
+    const notes = [];
+    const last = b.log[b.log.length - 1];
+    for (const h of b.heroes || []) {
+      let p = 0.06 + (b.result === 'lost' ? 0.1 : 0) + (b.rounds >= 5 ? 0.04 : 0) + 0.1 * b.myLoss;
+      p *= h.fit ? 0.85 : 1.3;
+      if (rng.random() >= p) continue;
+      const x = rng.random();
+      const kind = x < 0.55 ? 'killed' : x < 0.8 ? 'wounded' : 'captured';
+      const fate = kind === 'killed' ? `is killed in the fighting for ${b.label}`
+        : kind === 'wounded' ? 'is badly wounded and leaves the war' : `is captured at ${b.label}`;
+      h.fate = kind;
+      notes.push(loseHero(s, h.key, rng, fate));
+      b.log.push({ t: last.t, text: pick(HERO_BATTLE_TEXT[kind], rng).replace('{H}', h.name).replace('{P}', b.label), me: last.me, them: last.them, hero: true });
+    }
+    return notes;
+  }
+
+  // ============================================================================================ war: provinces, forces, battles
+  // Provinces: Vietnam's 8 bands carry a northern-control fraction f (0..1); the northern share is 12.5 x their sum, so
+  // the old share-driven engine keeps working: when something moves the share, syncProvinces pushes the change onto
+  // the front; when a battle moves a province, the share follows. Laos has two provinces of its own.
+  // Forces (0-100): MEN (MILITARY), SUPPLY (LOGISTICS), ARMS (ECONOMY), SUPPORT (DIPLOMACY). They feed battle strength;
+  // upkeep and battles drain them, so dice have to go back into those sections.
+  // Each month: the rival may attack (historical targets while history holds, weak spots off-road), the player's order
+  // (ATTACK / DEFEND / HOLD) may start a battle, enemy operations aimed at a province become battles, allies send
+  // requests, supported factions get supplies. Battles are fought in timed rounds with allies on both sides.
+  const PROV_BY_KEY = Object.fromEntries(PROVINCES.map((p) => [p.key, p]));
+  const VN_PROV = PROVINCES.filter((p) => !p.laos).map((p) => p.key);
+  function fillProvinces(share) {
+    let rem = share / 12.5;
+    return VN_PROV.map(() => { const v = Math.max(0, Math.min(1, rem)); rem -= v; return r(v, 4); });
+  }
+  function initialForces(s) {
+    const north = playerBloc(s) === 'north';
+    return { men: north ? 55 : 45, arms: north ? 28 : 55, supply: r(s.m.logistics, 1), support: r(s.m.diplomacy, 1) };
+  }
+  function ensureWar(s) {
+    if (!s.war) {
+      s.war = { f: fillProvinces(s.north_share), laos_upper: 0.55, laos_lower: 0.3, structure: s.structure,
+        order: { mode: 'defend', target: null }, requests: [], reqSeq: 0, support: {}, forces: initialForces(s),
+        record: { fought: 0, won: 0, lost: 0, drawn: 0 }, month: [] };
+    }
+    return s.war;
+  }
+  const provF = (s, k) => { const w = ensureWar(s); const i = VN_PROV.indexOf(k); return i >= 0 ? w.f[i] : w[k]; };
+  function setProvF(s, k, v) {
+    const w = ensureWar(s);
+    const i = VN_PROV.indexOf(k);
+    const val = r(clamp(v, 0, 1), 4);
+    if (i >= 0) w.f[i] = val; else w[k] = val;
+  }
+  const provShare = (s) => 12.5 * ensureWar(s).f.reduce((a, b) => a + b, 0);
+  const ownerOfF = (f) => (f >= 0.65 ? 'north' : f <= 0.35 ? 'south' : 'contested');
+  /** Push any share change made elsewhere onto the front provinces (a new structure redraws the map cleanly). */
+  function syncProvinces(s) {
+    const w = ensureWar(s);
+    if (w.structure !== s.structure) {
+      w.f = fillProvinces(s.north_share);
+      w.structure = s.structure;
+      if (s.structure === 'unified_north') { w.laos_upper = Math.max(w.laos_upper, 0.7); w.laos_lower = Math.max(w.laos_lower, 0.6); }
+      return;
+    }
+    let d = (s.north_share - provShare(s)) / 12.5;
+    for (let it = 0; it < 24 && Math.abs(d) > 1e-6; it++) {
+      let best = -1;
+      if (d > 0) { for (let i = 0; i < w.f.length; i++) if (w.f[i] < 1 && (best < 0 || w.f[i] > w.f[best])) best = i; }
+      else { for (let i = w.f.length - 1; i >= 0; i--) if (w.f[i] > 0 && (best < 0 || w.f[i] < w.f[best])) best = i; }
+      if (best < 0) break;
+      const step = d > 0 ? Math.min(d, 1 - w.f[best]) : Math.max(d, -w.f[best]);
+      w.f[best] = r(w.f[best] + step, 4);
+      d -= step;
+    }
+  }
+  const shareFromProvinces = (s) => { s.north_share = clamp(r(provShare(s), 2), 1, 99); };
+  const mineF = (s, f) => (playerBloc(s) === 'north' ? f : 1 - f); // the player's control of a province
+  function provOwner(s, k) {
+    const o = ownerOfF(provF(s, k));
+    return o === 'contested' ? 'contested' : o === playerBloc(s) ? 'player' : 'rival';
+  }
+  const unifiedNow = (s) => s.structure === 'unified_north' || s.structure === 'unified_south';
+
+  /** Provinces the player can attack (not fully theirs, next to something they hold) and should defend. */
+  function warTargets(s) {
+    const keys = PROVINCES.map((p) => p.key);
+    const held = (k) => mineF(s, provF(s, k)) >= 0.35;
+    const attack = keys.filter((k) => mineF(s, provF(s, k)) < 0.99 && (held(k) || PROV_BY_KEY[k].adj.some(held)));
+    const defend = keys.filter((k) => held(k) && (provOwner(s, k) !== 'player' || PROV_BY_KEY[k].adj.some((a) => provOwner(s, a) !== 'player')));
+    return { attack, defend: defend.length ? defend : keys.filter(held) };
+  }
+  /** The most winnable province to attack: the one the player already half-holds, else the first reachable. */
+  function bestAttack(s) {
+    const a = warTargets(s).attack;
+    return a.length ? a.reduce((x, y) => (mineF(s, provF(s, y)) > mineF(s, provF(s, x)) ? y : x)) : null;
+  }
+  function threatened(s) {
+    const d = warTargets(s).defend;
+    return d.length ? d.reduce((a, b) => (mineF(s, provF(s, b)) < mineF(s, provF(s, a)) ? b : a)) : VN_PROV[0];
+  }
+
+  // ------------------------------------------------------------------ forces
+  function forcesMonth(s, results) {
+    const F = ensureWar(s).forces;
+    const res = (k) => results.find((x) => x.section === k);
+    // Only committed dice refill a gauge (diminishing as it fills); a fumble costs a little.
+    const gain = (x, cur, a, b) => (x && x.success && x.pips > 0 ? (a + b * x.pips) * (x.critical ? 1.5 : 1) * Math.max(0.15, 1 - cur / 130)
+      : x && x.fumble ? -1.5 : 0);
+    const war = s.era !== 'III' ? s.intensity : s.intensity * 0.5;
+    F.men = r(clamp(F.men + gain(res('MILITARY'), F.men, 2.5, 0.5) - 0.5 - 0.9 * war), 1);
+    F.supply = r(clamp(F.supply + gain(res('LOGISTICS'), F.supply, 3, 0.55) - 0.7 - 1.3 * war), 1);
+    F.arms = r(clamp(F.arms + gain(res('ECONOMY'), F.arms, 2.5, 0.5) - 0.4 - 0.8 * war + (s.side === 'south' && s.flags.us_intervention ? 0.8 : 0)), 1);
+    F.support = r(clamp(F.support + gain(res('DIPLOMACY'), F.support, 2.5, 0.5) + (s.m.diplomacy - F.support) * 0.03), 1);
+    const wd = WEATHER[ensureWeather(s)[homeRegion(s)]].drain || {};
+    if (wd.supply) F.supply = r(clamp(F.supply - wd.supply), 1);
+    if (wd.arms) F.arms = r(clamp(F.arms - wd.arms), 1);
+  }
+  function supportMonth(s) {
+    const w = ensureWar(s);
+    const out = [];
+    for (const [k, on] of Object.entries(w.support)) {
+      const e = s.rel && s.rel.actors[k];
+      if (!on || !e || !e.active) continue;
+      if (w.forces.supply >= 2) {
+        w.forces.supply = r(w.forces.supply - 1.5, 1);
+        e.score = clamp(e.score + 1.2, -100, 100);
+      } else out.push(`SUPPORT: you can no longer afford to supply ${actorInfo(k).name}.`);
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------ strength
+  function milOdds(results) { const m = results.find((x) => x.section === 'MILITARY'); return m ? m.odds : 40; }
+  /** The player's battle strength: forces x (0.6 + MILITARY odds) x posture, plus intel and outside help. */
+  function playerStrength(s, mil, posture, extraPips = 0) {
+    const F = ensureWar(s).forces;
+    const base = (32 * (0.35 * F.men + 0.35 * F.arms + 0.3 * F.supply)) / 50;
+    let v = base * (0.6 + mil / 100) * posture * (1 + s.m.covert / 400) + 1.2 * extraPips + 6 * F.support / 50;
+    if (s.era !== 'III') v += 20 * factionOf(s).power;
+    if (s.side === 'south' && s.flags.us_intervention) v += 12;
+    return Math.max(4, v);
+  }
+  function rivalStrength(s, rng, power = 0) {
+    let v = (40 * s.rival.strength / 50) * (1 + 0.5 * s.intensity) * (0.85 + 0.3 * rng.random()) + 4 * power;
+    if (s.side === 'north' && s.flags.us_intervention) v += 12;
+    return Math.max(4, v);
+  }
+  /** Factions that join a battle in province `prov` on each side (allies by relations, support, or home ground). */
+  function battleParticipants(s, prov, rng) {
+    const w = ensureWar(s);
+    const mine = [], theirs = [];
+    for (const [k, e] of relActive(s)) {
+      const a = actorInfo(k);
+      if (a.kind !== 'faction') continue;
+      const home = (PROV_BY_KEY[prov].home || []).includes(k);
+      if (e.side === 'player' && (e.score >= 50 || w.support[k] || home) && (home || rng.random() < 0.5)) {
+        mine.push({ key: k, name: a.name, flag: a.flag, str: r(12 * a.weight * (0.5 + e.score / 200) * (w.support[k] ? 1.5 : 1), 1) });
+      } else if ((e.side === 'rival' && e.score <= -50) && (home || rng.random() < 0.35)) {
+        theirs.push({ key: k, name: a.name, flag: a.flag, str: r(10 * a.weight, 1) });
+      }
+    }
+    if (s.flags.us_intervention && s.era === 'II') {
+      const us = { key: 'washington', name: 'US forces', flag: 'usa', str: 0 };
+      (s.side === 'south' ? mine : theirs).push(us);
+    }
+    return { mine: mine.slice(0, 3), theirs: theirs.slice(0, 2) };
+  }
+
+  // ------------------------------------------------------------------ battle
+  /** Fight a battle in timed rounds. spec: {prov, attacker: 'player'|'rival', mineStr, theirStr, mine[], theirs[], title?} */
+  function fightBattle(s, spec, rng) {
+    const names = factions(s, turnToYm(s.turn)[0]);
+    const me = names.player[0];
+    const them = names.rival[0];
+    const P = PROV_BY_KEY[spec.prov].label;
+    const A = spec.attacker === 'player' ? me : them;
+    const D = spec.attacker === 'player' ? them : me;
+    // weather over the battlefield: attackers and air power suffer in rain and typhoons, fog favours the attacker
+    const wtype = ensureWeather(s)[PROVINCE_CLIMATE[spec.prov]];
+    const wx = WEATHER[wtype];
+    const playerAttacks = spec.attacker === 'player';
+    let myMul = playerAttacks ? wx.battle.attack : wx.battle.defend;
+    let thMul = playerAttacks ? wx.battle.defend : wx.battle.attack;
+    const air = airSide(s);
+    if (air && air === playerBloc(s)) myMul *= wx.battle.air;
+    else if (air) thMul *= wx.battle.air;
+    // heroes who go to the front add a large bonus
+    const heroes = spec.heroes || heroBattleJoin(s, rng);
+    const heroMul = 1 + heroes.reduce((a, h) => a + h.bonus, 0);
+    const mine0 = (spec.mineStr + spec.mine.reduce((a, x) => a + x.str, 0)) * myMul * heroMul;
+    const their0 = (spec.theirStr + spec.theirs.reduce((a, x) => a + x.str, 0)) * thMul;
+    const fill = (t, extra = {}) => cap(t.replace(/\{A\}/g, A).replace(/\{D\}/g, D).replace(/\{P\}/g, P)
+      .replace(/\{X\}/g, extra.X || '').replace(/\{W\}/g, extra.W || '').replace(/\{L\}/g, extra.L || ''));
+    let my = mine0, th = their0, day = 1, hour = rng.randint(4, 6);
+    const stamp = () => `Day ${day} ${String(hour).padStart(2, '0')}:${rng.random() < 0.5 ? '00' : '30'}`;
+    const pct = (v, v0) => Math.max(0, Math.round((100 * v) / v0));
+    const log = [{ t: stamp(), text: fill(pick(BATTLE_TEXT.open, rng)), me: 100, them: 100 }];
+    log.push({ t: stamp(), text: `${wx.icon} ${wx.note}`, me: 100, them: 100, weather: true });
+    for (const h of heroes) {
+      hour += 1;
+      log.push({ t: stamp(), text: pick(HERO_BATTLE_TEXT.join, rng).replace('{H}', h.name).replace('{P}', P), me: 100, them: 100, hero: true });
+    }
+    const joiners = spec.mine.concat(spec.theirs).filter((x) => x.str > 0 || x.key === 'washington');
+    if (joiners.length) {
+      hour += 2;
+      log.push({ t: stamp(), text: fill(pick(BATTLE_TEXT.ally, rng), { X: joiners[0].name }), me: 100, them: 100 });
+    }
+    let rounds = 0;
+    while (rounds < 6) {
+      rounds += 1;
+      const toThem = my * rng.uniform(0.1, 0.2) * (rng.randint(1, 6) / 3.5);
+      const toMe = th * rng.uniform(0.1, 0.2) * (rng.randint(1, 6) / 3.5);
+      my -= toMe;
+      th -= toThem;
+      hour += rng.randint(3, 9);
+      while (hour >= 24) { hour -= 24; day += 1; }
+      const attackerAhead = spec.attacker === 'player' ? toThem >= toMe : toMe > toThem;
+      log.push({ t: stamp(), text: fill(pick(attackerAhead ? BATTLE_TEXT.pressA : BATTLE_TEXT.pressD, rng)), me: pct(my, mine0), them: pct(th, their0) });
+      if (my <= 0.3 * mine0 || th <= 0.3 * their0) break;
+    }
+    const meLeft = my / mine0, themLeft = th / their0;
+    let result;
+    if (meLeft <= 0.3 && themLeft > 0.3) result = 'lost';
+    else if (themLeft <= 0.3 && meLeft > 0.3) result = 'won';
+    else result = meLeft / Math.max(0.01, themLeft) > 1.25 ? 'won' : themLeft / Math.max(0.01, meLeft) > 1.25 ? 'lost' : 'draw';
+    hour += rng.randint(2, 6);
+    while (hour >= 24) { hour -= 24; day += 1; }
+    const W = result === 'won' ? me : them, L = result === 'won' ? them : me;
+    log.push({ t: stamp(), text: fill(pick(result === 'draw' ? BATTLE_TEXT.draw : BATTLE_TEXT.win, rng), { W, L }), me: pct(my, mine0), them: pct(th, their0) });
+    return { prov: spec.prov, label: P, title: spec.title || `Battle of ${P}`, attacker: spec.attacker, result, rounds,
+      weather: { type: wtype, label: wx.label, icon: wx.icon }, heroes,
+      sides: { me: { name: cap(me), flag: flagNow(s), str: r(mine0, 1), allies: spec.mine }, them: { name: cap(them), str: r(their0, 1), allies: spec.theirs } },
+      myLoss: r(1 - Math.max(0, meLeft), 3), theirLoss: r(1 - Math.max(0, themLeft), 3), log };
+  }
+  /** Apply a battle's outcome: the province changes hands, forces drain, the rival bleeds, allies remember. */
+  function applyBattle(s, b, rng) {
+    const w = ensureWar(s);
+    const pb = playerBloc(s);
+    const attackerBloc = b.attacker === 'player' ? pb : other(pb);
+    const toward = (bloc, amt) => setProvF(s, b.prov, provF(s, b.prov) + (bloc === 'north' ? amt : -amt));
+    const attackerWon = (b.result === 'won') === (b.attacker === 'player');
+    if (s.era === 'III' && unifiedNow(s)) shiftControl(s, b.result === 'won' ? 2 : b.result === 'lost' ? -3 : -0.5);
+    else if (b.result === 'draw') toward(b.myLoss < b.theirLoss ? pb : other(pb), 0.08);
+    else if (attackerWon) toward(attackerBloc, rng.uniform(0.45, 0.75));
+    else toward(attackerBloc === 'north' ? 'south' : 'north', 0.15);
+    if (!PROV_BY_KEY[b.prov].laos && !(s.era === 'III' && unifiedNow(s))) shareFromProvinces(s);
+    const F = w.forces;
+    F.men = r(clamp(F.men - 30 * b.myLoss), 1);
+    F.arms = r(clamp(F.arms - 2 * b.rounds), 1);
+    F.supply = r(clamp(F.supply - 2.2 * b.rounds), 1);
+    s.rival.strength = clamp(s.rival.strength - 10 * b.theirLoss);
+    applyPlayer(s, { exhaustion: 2 * b.myLoss });
+    for (const a of b.sides.me.allies) {
+      const e = s.rel && s.rel.actors[a.key];
+      if (e) e.score = clamp(e.score + (b.result === 'won' ? 3 : b.result === 'lost' ? -2 : 1), -100, 100);
+    }
+    const heroNotes = heroesAfterBattle(s, b, rng);
+    w.record.fought += 1;
+    w.record[b.result === 'won' ? 'won' : b.result === 'lost' ? 'lost' : 'drawn'] += 1;
+    s.history_marks.push({ turn: s.turn, label: b.title, kind: 'escalation' });
+    w.month.push(b);
+    const verb = b.result === 'won' ? 'VICTORY' : b.result === 'lost' ? 'DEFEAT' : 'STALEMATE';
+    const fought = b.heroes.length ? `; heroes at the front: ${b.heroes.map((h) => h.name).join(', ')}` : '';
+    const line = `BATTLE: ${b.title}, ${verb} (${b.rounds} rounds, ${b.weather.label.toLowerCase()}; your losses ${Math.round(100 * b.myLoss)}%, theirs ${Math.round(100 * b.theirLoss)}%${fought}).`;
+    return [line, ...heroNotes].join(' ▸ ');
+  }
+
+  // ------------------------------------------------------------------ the month's fighting
+  function rivalAttackTarget(s, rng) {
+    const pb = playerBloc(s);
+    const rb = other(pb);
+    const keys = PROVINCES.map((p) => p.key).filter((k) => s.era !== 'II' || true);
+    const theirs = (k) => mineF(s, provF(s, k)) <= 0.65;
+    const cands = keys.filter((k) => mineF(s, provF(s, k)) > 0.01 && (theirs(k) || PROV_BY_KEY[k].adj.some(theirs)));
+    if (!cands.length) return null;
+    if (driftOf(s) < DRIFT_RAILS) {
+      const year = turnToYm(s.turn)[0];
+      const period = HIST_TARGETS.find((x) => year >= x.from && year <= x.to);
+      const hist = period ? (period[rb] || []).filter((k) => cands.includes(k)) : [];
+      if (hist.length && rng.random() < 0.8) return pick(hist, rng);
+    }
+    // off-road: the weakest place the enemy can reach, with some surprise
+    const sorted = cands.slice().sort((a, b) => mineF(s, provF(s, a)) - mineF(s, provF(s, b)));
+    return rng.random() < 0.65 ? sorted[0] : pick(cands, rng);
+  }
+  /** Defending posture where the rival strikes: an order to DEFEND that province helps; an ATTACK elsewhere leaves gaps. */
+  function defencePosture(s, prov) {
+    const o = ensureWar(s).order;
+    if (o.mode === 'defend') return o.target === prov || (!o.target && prov === threatened(s)) ? 1.35 : 1.12;
+    if (o.mode === 'attack') return 0.95;
+    return 1.15;
+  }
+  function warMonth(s, t, results, rng) {
+    const w = ensureWar(s);
+    const out = [];
+    const mil = milOdds(results);
+    const atWar = s.era !== 'III' ? WAR_STATUSES.has(s.status) || s.status === 'august_revolution' : s.status === 'border_war';
+    // 1) the rival attacks (historical targets on the rails, weak spots off-road)
+    const pAtk = atWar ? (0.12 + 0.28 * s.intensity) * (0.7 + 0.6 * driftOf(s) / 100) * (s.rival.strength / 50) : 0.01;
+    const already = new Set(w.month.map((b) => b.prov));
+    if (rng.random() < pAtk) {
+      const prov = s.era === 'III' && unifiedNow(s) ? 'viet_bac' : rivalAttackTarget(s, rng);
+      if (prov && !already.has(prov)) {
+        const parts = battleParticipants(s, prov, rng);
+        out.push(applyBattle(s, fightBattle(s, { prov, attacker: 'rival', mineStr: playerStrength(s, mil, defencePosture(s, prov)),
+          theirStr: rivalStrength(s, rng), mine: parts.mine, theirs: parts.theirs }, rng), rng));
+        already.add(prov);
+      }
+    }
+    // 2) the player's order
+    const o = w.order;
+    if (o.mode === 'attack' && s.era !== 'III') {
+      const tgt = o.target && warTargets(s).attack.includes(o.target) ? o.target : bestAttack(s);
+      if (!tgt) out.push('ORDERS: no valid attack target this month; your forces stood on the defensive.');
+      else if (w.forces.men < 15 || w.forces.supply < 10) out.push('ORDERS: too few men or supplies to attack; rebuild MEN (MILITARY) and SUPPLY (LOGISTICS).');
+      else if (!already.has(tgt)) {
+        // an attack is paid for up front; the enemy fights harder in its heartland
+        w.forces.supply = r(clamp(w.forces.supply - 6), 1);
+        w.forces.arms = r(clamp(w.forces.arms - 4), 1);
+        const heartland = mineF(s, provF(s, tgt)) < 0.1 ? 1.3 : 1.1;
+        const parts = battleParticipants(s, tgt, rng);
+        out.push(applyBattle(s, fightBattle(s, { prov: tgt, attacker: 'player', mineStr: playerStrength(s, mil, 1),
+          theirStr: rivalStrength(s, rng) * heartland, mine: parts.mine, theirs: parts.theirs, title: `Assault on ${PROV_BY_KEY[tgt].label}` }, rng), rng));
+        already.add(tgt);
+      }
+    }
+    // 3) accepted requests from allies: fight beside them now
+    for (const q of w.requests) {
+      if (q.status !== 'accepted' || q.type === 'supply' || already.has(q.prov)) continue;
+      const e = s.rel && s.rel.actors[q.actor];
+      const ally = { key: q.actor, name: actorInfo(q.actor).name, flag: actorInfo(q.actor).flag, str: r(16 * actorInfo(q.actor).weight + 6, 1) };
+      const attacker = q.type === 'attack' ? 'player' : 'rival';
+      const b = fightBattle(s, { prov: q.prov, attacker, mineStr: playerStrength(s, mil, attacker === 'player' ? 0.8 : 1.1) * 0.6,
+        theirStr: rivalStrength(s, rng) * 0.8, mine: [ally], theirs: [], title: `${q.type === 'attack' ? 'Joint attack' : 'Relief'} at ${PROV_BY_KEY[q.prov].label}` }, rng);
+      out.push(applyBattle(s, b, rng));
+      q.status = 'done';
+      if (e) e.score = clamp(e.score + (b.result === 'won' ? 8 : b.result === 'draw' ? 3 : -3), -100, 100);
+      already.add(q.prov);
+    }
+    return out;
+  }
+  /** Allies ask for help; unanswered requests expire with a cost. */
+  function requestsMonth(s, t, rng) {
+    const w = ensureWar(s);
+    const out = [];
+    for (const q of w.requests) {
+      if (q.status === 'open' && t >= q.due) {
+        q.status = 'expired';
+        const e = s.rel && s.rel.actors[q.actor];
+        if (e) e.score = clamp(e.score - 10, -100, 100);
+        out.push(`REQUEST IGNORED: ${cap(actorInfo(q.actor).name)} fought alone and will remember it (relations −10).`);
+      }
+    }
+    w.requests = w.requests.filter((q) => q.status === 'open' || q.status === 'accepted' || t - q.made < 24);
+    const open = w.requests.filter((q) => q.status === 'open').length;
+    if (open >= 2 || s.era === 'III') return out;
+    const allies = relActive(s).filter(([k, e]) => actorInfo(k).kind === 'faction' && e.side === 'player' && e.score >= 15
+      && !w.requests.some((q) => q.actor === k && (q.status === 'open' || q.status === 'accepted')));
+    if (!allies.length || rng.random() >= 0.05 + 0.06 * driftOf(s) / 100) return out;
+    const [k] = pick(allies, rng);
+    const homes = PROVINCES.filter((p) => (p.home || []).includes(k)).map((p) => p.key);
+    const tg = warTargets(s);
+    let type = pick(['defend', 'attack', 'supply'], rng);
+    let prov = null;
+    if (type === 'defend') prov = homes.find((h) => mineF(s, provF(s, h)) > 0.05) || tg.defend[0];
+    if (type === 'attack') prov = tg.attack.find((a) => homes.includes(a) || homes.some((h) => PROV_BY_KEY[h].adj.includes(a))) || tg.attack[0];
+    if ((type !== 'supply' && !prov)) type = 'supply';
+    const names = factions(s, turnToYm(t)[0]);
+    const text = pick(REQUESTS[type], rng).replace('{F}', cap(actorInfo(k).name)).replace('{P}', prov ? PROV_BY_KEY[prov].label : '')
+      .replace('{E}', names.rival[0]);
+    const q = { id: `q${++w.reqSeq}`, actor: k, type, prov, text, made: t, due: t + 1 + rng.randint(1, 2), status: 'open' };
+    w.requests.push(q);
+    out.push(`REQUEST: ${text} Answer by ${ymStr(q.due)} (Backlog).`);
+    return out;
+  }
+  /** Province and forces view for the UI. */
+  function warView(s, milNow) {
+    const w = ensureWar(s);
+    const tg = warTargets(s);
+    const est = { me: r(playerStrength(s, milNow, 1), 1), them: r(40 * s.rival.strength / 50 * (1 + 0.5 * s.intensity) + (s.side === 'north' && s.flags.us_intervention ? 12 : 0), 1) };
+    est.ratio = r(est.me / Math.max(1, est.them), 2);
+    return {
+      forces: { ...w.forces },
+      provinces: PROVINCES.map((p) => ({ key: p.key, label: p.label, f: provF(s, p.key), owner: provOwner(s, p.key),
+        laos: Boolean(p.laos), battle: w.month.some((b) => b.prov === p.key) })),
+      order: { ...w.order }, targets: tg, threatened: threatened(s), estimate: est,
+      requests: w.requests.filter((q) => q.status === 'open' || q.status === 'accepted')
+        .map((q) => ({ ...q, actor_name: actorInfo(q.actor).name, flag: actorInfo(q.actor).flag, due_ym: ymStr(q.due), months: q.due - s.turn,
+          prov_label: q.prov ? PROV_BY_KEY[q.prov].label : null })),
+      support: { ...w.support }, record: { ...w.record },
+    };
+  }
+  /** FAST-SIM / ADVISOR: pick an order and answer requests. */
+  function advisorWar(s, mil) {
+    const w = ensureWar(s);
+    const tg = warTargets(s);
+    const F = w.forces;
+    const ratio = playerStrength(s, mil, 1) / Math.max(1, (40 * s.rival.strength) / 50 * (1 + 0.5 * s.intensity) * 1.2);
+    if (s.era !== 'III' && ratio >= 1.15 && F.men >= 30 && F.supply >= 25 && tg.attack.length) {
+      w.order = { mode: 'attack', target: bestAttack(s) };
+    } else w.order = { mode: 'defend', target: threatened(s) };
+    for (const q of w.requests) {
+      if (q.status !== 'open') continue;
+      if (q.type === 'supply' ? F.supply >= 30 : F.men >= 30 && F.supply >= 20) answerRequest(s, q.id, true);
+      else answerRequest(s, q.id, false);
+    }
+  }
+  function answerRequest(s, id, accept) {
+    const w = ensureWar(s);
+    const q = w.requests.find((x) => x.id === id && x.status === 'open');
+    if (!q) return null;
+    const e = s.rel && s.rel.actors[q.actor];
+    if (!accept) {
+      q.status = 'declined';
+      if (e) e.score = clamp(e.score - 6, -100, 100);
+      return q;
+    }
+    if (q.type === 'supply') {
+      if (w.forces.supply < 12) return 'short';
+      w.forces.supply = r(w.forces.supply - 12, 1);
+      if (e) e.score = clamp(e.score + 10, -100, 100);
+      q.status = 'done';
+    } else q.status = 'accepted';
+    return q;
   }
 
   // ============================================================================================ command plan layer
@@ -1766,13 +2269,28 @@
         out.push(`INTEL: ${o.name} is called off; the situation it was planned for no longer exists.`);
         continue;
       }
-      const rd = [0, 0, 0, 0].map(() => rng.randint(1, 6));
-      const attack = rd.reduce((a, b) => a + b, 0) * (s.rival.strength / 50) + 2 + 1.5 * st.power;
       const pips = (alloc[st.counter] || []).reduce((a, b) => a + b, 0);
       const secOk = results.some((x) => x.section === st.counter && x.success);
       const allies = relDefense(s);
-      const defense = 6 + 6 * playerPower(s, year) + 1.2 * pips + (secOk ? 3 : 0) + allies;
-      const held = defense >= attack;
+      let attack, defense, held;
+      let prov = !st.improvised ? OP_PROVINCE[key] : null;
+      if (prov && mineF(s, provF(s, prov)) < 0.02) prov = rivalAttackTarget(s, rng);
+      if (prov && !(s.era === 'III' && unifiedNow(s) && prov !== 'viet_bac') && !ensureWar(s).month.some((b) => b.prov === prov)) {
+        // fought as a battle in that province: dice in the counter section and a section success still count
+        const parts = battleParticipants(s, prov, rng);
+        const b = fightBattle(s, { prov, attacker: 'rival', title: o.name,
+          mineStr: playerStrength(s, milOdds(results), defencePosture(s, prov), pips) + (secOk ? 3 : 0) + allies,
+          theirStr: rivalStrength(s, rng, st.power), mine: parts.mine, theirs: parts.theirs }, rng);
+        out.push(applyBattle(s, b, rng));
+        held = b.result !== 'lost';
+        attack = r(b.sides.them.str, 1);
+        defense = r(b.sides.me.str, 1);
+      } else {
+        const rd = [0, 0, 0, 0].map(() => rng.randint(1, 6));
+        attack = rd.reduce((a, b) => a + b, 0) * (s.rival.strength / 50) + 2 + 1.5 * st.power;
+        defense = 6 + 6 * playerPower(s, year) + 1.2 * pips + (secOk ? 3 : 0) + allies;
+        held = defense >= attack;
+      }
       st.status = held ? 'repelled' : 'lost';
       st.attack = r(attack, 1);
       st.defense = r(defense, 1);
@@ -1849,7 +2367,8 @@
       if (d.value === 20) heroSure.add(d.section);
       heroNames[d.section].push(heroInfo(s, d.hero) ? heroInfo(s, d.hero).name : d.hero);
     }
-    const odds = Object.fromEntries(SECTIONS.map((k) => [k, sectionOdds(sectionBase(s, k), alloc[k], heroPct[k])]));
+    ensureWeather(s);
+    const odds = Object.fromEntries(SECTIONS.map((k) => [k, sectionOdds(sectionBase(s, k), alloc[k], heroPct[k], weatherPct(s, k))]));
 
     // 1) sections
     const results = [];
@@ -1867,6 +2386,7 @@
       applyEffects(s, eff);
       results.push({ section: sec, dice: alloc[sec], pips, base: odds[sec].base, odds: p, synergy: odds[sec].synergy,
         roll: r(roll, 1), success, critical, fumble, delta: r(delta, 2), hero: odds[sec].hero, heroes: heroNames[sec],
+        weather: odds[sec].weather,
         sure: heroSure.has(sec) });
     }
 
@@ -1875,15 +2395,25 @@
     const unspent = Math.max(0, dice.length - used);
     if (unspent) applyPlayer(s, { exhaustion: -RESERVE_EXHAUSTION_RELIEF * unspent, volatility: -RESERVE_VOLATILITY_RELIEF * unspent });
 
-    // 2b) the rival's planned operation for this month (dice contest against the counter section)
+    // 2b) the rival's planned operation for this month (a battle if aimed at a province, else a dice contest)
     ensurePlan(s);
+    ensureWar(s).month = [];
+    syncProvinces(s);
     const planNotes = relMonth(s, year, month, alloc, results, rngFor(seed, t, 'rel-incident'));
     const lostBefore = ensurePlan(s).record.lost;
     planNotes.push(...runRivalOps(s, year, alloc, results, rngFor(seed, t, 'op')));
     planNotes.push(...heroRiskMonth(s, results, ensurePlan(s).record.lost - lostBefore, rngFor(seed, t, 'hero-risk')));
 
+    // 2c) forces: sections refill MEN / SUPPLY / ARMS / SUPPORT, upkeep drains them; supported factions get supplies
+    forcesMonth(s, results);
+    planNotes.push(...supportMonth(s));
+
     // 3) theater dynamics
     const dyn = theaterDynamics(s, year, rngFor(seed, t, 'rival'));
+
+    // 3a) the month's fighting: rival attacks, the player's order, battles beside allies who asked for help
+    syncProvinces(s);
+    planNotes.push(...warMonth(s, t, results, rngFor(seed, t, 'war')));
 
     // 3b) the faction's decision points: meet the test to go off-road, miss it and history repeats
     const forkEvents = runForks(s, year, month);
@@ -1912,7 +2442,9 @@
     const transitions = updateStatus(s, year, month, rngFor(seed, t, 'status'));
 
     // 5b) agenda (resolve open objectives, issue the next ones) and rival intel for the coming months
+    syncProvinces(s);
     updateDrift(s, year, month);
+    planNotes.push(...requestsMonth(s, t, rngFor(seed, t, 'requests')));
     planNotes.push(...updateAgenda(s, t), ...planRivalOps(s, t, rngFor(seed, t, 'op-plan')),
       ...heroRosterMonth(s, t, rngFor(seed, t, 'hero-roster')));
 
@@ -2050,6 +2582,7 @@
       dynamics: { drift: r(dyn.drift, 2), rival_dice: dyn.rival_dice, rival_power: dyn.rival_power, player_power: dyn.player_power },
       control_before: r(ctlBefore, 1), control_after: r(control(s), 1), black_swan: swanRec, transitions,
       anchors: anchorEvents, overflow, announcements, dice_used: used, pips: results.reduce((a, x) => a + x.pips, 0),
+      battles: ensureWar(s).month.slice(),
       metrics: metricsView(s),
     };
   }
@@ -2057,6 +2590,12 @@
   /** FAST-SIM / ADVISOR PLACE: put the highest dice where the weakest section metric is (greedy, deterministic). */
   function advisorAllocation(s, dice) {
     const need = sectionNeed(s);
+    // Forces: refill whatever battles and upkeep drained.
+    const F = ensureWar(s).forces;
+    need.MILITARY += Math.max(0, 50 - F.men) * 0.8;
+    need.LOGISTICS += Math.max(0, 50 - F.supply) * 0.8;
+    need.ECONOMY += Math.max(0, 50 - F.arms) * 0.8;
+    need.DIPLOMACY += Math.max(0, 40 - F.support) * 0.5;
     // Envoys: when an ally is close to defecting, DIPLOMACY gets priority.
     if (relActive(s).some(([k, e]) => actorInfo(k).minor && naturalSide(s, k) === 'player' && e.score < 10)) need.DIPLOMACY += 15;
     // The advisor reads the plan: defend against this month's enemy operation, then chase open objectives.
@@ -2319,6 +2858,10 @@
         if (i === 0 && this.save.dice.some((d) => d.section)) allocation = null;
         else if (strategy === 'advisor') allocation = advisorAllocation(s, this.save.dice);
         else allocation = {};
+        if (strategy === 'advisor') {
+          const milDice = this.save.dice.filter((d) => (allocation ? allocation[d.die_id] : d.section) === 'MILITARY').map((d) => d.value);
+          advisorWar(s, sectionOdds(sectionBase(s, 'MILITARY'), milDice, 0, weatherPct(s, 'MILITARY')).boosted);
+        }
         const res = this.resolveOne(allocation);
         summary.push({ ym: res.ym, wins: res.results.filter((x) => x.success).length, control: res.control_after,
           swan: res.black_swan ? res.black_swan.name : null, transitions: res.transitions });
@@ -2330,6 +2873,47 @@
 
     advisor() {
       return advisorAllocation(this.save.state, this.save.dice);
+    }
+
+    /** Let a hero go to the front in battles (true) or KEEP SAFE (false). */
+    setHeroBattle(key, allowed) {
+      const st = ensureHeroes(this.save.state).roster[key];
+      if (!st || st.status !== 'active') throw new GameError(`no serving hero ${key}`);
+      st.keepSafe = !allowed;
+      this.persistSoon();
+      return this.view();
+    }
+
+    /** This month's military order: 'attack' a province, 'defend' one (or the most threatened), or 'hold'. */
+    setOrder(mode, target = null) {
+      const s = this.save.state;
+      if (!['attack', 'defend', 'hold'].includes(mode)) throw new GameError("order must be 'attack', 'defend' or 'hold'");
+      const tg = warTargets(s);
+      if (target && mode !== 'hold' && !tg[mode].includes(target)) throw new GameError(`cannot ${mode} ${target} now`);
+      ensureWar(s).order = { mode, target: mode === 'hold' ? null : target || (mode === 'attack' ? bestAttack(s) : null) };
+      this.persistSoon();
+      return this.view();
+    }
+
+    /** Accept or decline an ally's request (supply requests are paid at once from SUPPLY). */
+    answerRequest(id, accept) {
+      const res = answerRequest(this.save.state, id, Boolean(accept));
+      if (res === null) throw new GameError('no such open request');
+      if (res === 'short') throw new GameError('not enough SUPPLY (12 needed)');
+      this.persistSoon();
+      return this.view();
+    }
+
+    /** SUPPORT a faction (1.5 SUPPLY a month; relations improve; they fight harder beside you) or IGNORE it. */
+    setSupport(actor, on) {
+      const s = this.save.state;
+      const [year, month] = turnToYm(s.turn);
+      ensureRel(s, year, month);
+      const e = s.rel.actors[actor];
+      if (!e || !e.active || actorInfo(actor).kind !== 'faction') throw new GameError(`cannot support ${actor}`);
+      ensureWar(s).support[actor] = Boolean(on);
+      this.persistSoon();
+      return this.view();
     }
 
     /** Point the envoys (DIPLOMACY dice) at one faction or patron, or 'auto'. */
@@ -2406,12 +2990,13 @@
       const pool = this.pool();
       const [year, month] = turnToYm(s.turn);
       ensureRel(s, year, month);
+      syncProvinces(s);
       const sections = sectionView(s).map((sec) => {
         const mine = pool.filter((d) => d.section === sec.key);
         const heroes = ensureHeroes(s).dice.filter((d) => d.section === sec.key);
         const hb = heroes.reduce((a, d) => a + heroBonus(s, d.hero, d.value, sec.key), 0);
-        const o = sectionOdds(sec.base, mine.map((d) => d.value), hb);
-        return { ...sec, boosted: o.boosted, pips: o.pips, synergy: o.synergy, capped: o.capped, dice: mine,
+        const o = sectionOdds(sec.base, mine.map((d) => d.value), hb, weatherPct(s, sec.key));
+        return { ...sec, boosted: o.boosted, pips: o.pips, synergy: o.synergy, capped: o.capped, dice: mine, weather: o.weather,
           hero_dice: heroes.map((d) => ({ ...d })), hero_bonus: hb, sure: heroes.some((d) => d.value === 20) };
       });
       const names = factions(s, year);
@@ -2442,6 +3027,8 @@
         plan: planView(s),
         relations: relView(s),
         heroes: heroView(s),
+        weather: weatherView(s),
+        war: warView(s, (sections.find((x) => x.key === 'MILITARY') || { boosted: 40 }).boosted),
         hero_dice: ensureHeroes(s).dice.map((d) => ({ ...d, name: heroInfo(s, d.hero) ? heroInfo(s, d.hero).name : d.hero,
           spec: heroInfo(s, d.hero) ? heroInfo(s, d.hero).spec : null })),
         backlog: backlogView(s),
@@ -2454,7 +3041,7 @@
     turnToYm, ymStr, turnOf, eraOfYear, ERA_INFO, SECTIONS, SECTION_INFO, ODDS_RULES, MIN_DICE, MAX_DICE,
     DEFAULT_DICE, MAX_FAST_SIM_MONTHS, sectionOdds, STATUS_LABELS, STRUCTURE_LABELS, SWANS, ANCHORS,
     FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, ACTORS, PATRONS, REL_EVENTS, HEROES, NAMES, heroBonus, effectText,
-    histChance, driftLabel,
+    histChance, driftLabel, PROVINCES, WEATHER,
     relView, planView, factionList, flagNow, initialState, rollPool, sectionBase, control, factions, resolveMonth, advisorAllocation,
     metricsView, grade, browserStorage, memoryStorage, Game, GameError,
   };

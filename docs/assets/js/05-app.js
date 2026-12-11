@@ -88,10 +88,22 @@
     $('driftFill').className = d < st.drift_rails ? 'rails' : d < 40 ? 'drifting' : d < 70 ? 'off' : 'gone';
     $('driftVal').textContent = `${fmt(d, 0)}% · ${st.drift_label}`;
     document.querySelector('.drift-rails').style.left = `${st.drift_rails}%`;
+    renderWeather();
     const saved = v.game.persistent ? 'saved in this browser' : 'not saved (storage blocked)';
     $('footGame').textContent = `game #${v.game.id} · seed ${v.game.seed} · ${fx.origin_name} · ${v.game.dice_count}d6 · ${saved}`;
     document.title = `${c.ym} · ${c.label} — BOARD_CMD`;
     if (v.game.save_warning) toast(v.game.save_warning, true);
+  }
+
+  // ---------------------------------------------------------------------------------------------- weather
+  const REGION_NAME = { north: 'North', central: 'Center', south: 'South' };
+  function renderWeather() {
+    const wx = S.view.weather;
+    const home = wx.regions[wx.home];
+    const fx = Object.entries(wx.sec).filter(([, v]) => v).map(([k, v]) => `${secLabel(k)} ${signed(v)}%`).join(' · ') || 'no effect on your sections';
+    $('wx').innerHTML = Object.entries(wx.regions).map(([reg, w]) => `<span class="wx-reg${reg === wx.home ? ' home' : ''}" title="${esc(w.note)}">`
+      + `<span class="wx-ico" aria-hidden="true">${esc(w.icon)}</span><span class="wx-txt"><b>${esc(REGION_NAME[reg])}</b> ${esc(w.label)}</span></span>`).join('')
+      + `<span class="wx-fx" title="${esc(home.note)}">${esc(fx)}</span>`;
   }
 
   // ---------------------------------------------------------------------------------------------- map
@@ -104,7 +116,7 @@
       player_bloc: v.status.player_bloc, us: v.status.us_intervention, power: v.status.power,
       rival_strength: v.metrics.rival_strength, maritime: v.metrics.maritime_security, sovereignty: v.status.sovereignty,
       flags: { north: 'drv', south: era === 'I' ? 'fra' : 'sov' }, threat, ym: v.clock.ym, status: v.status.label,
-      drift: v.status.drift,
+      drift: v.status.drift, provinces: v.war.provinces, weather: v.weather.regions,
     };
   }
   function renderMap() {
@@ -165,10 +177,21 @@
         + `<span class="hero-txt"><b>${esc(h.name)} <i class="kind kind-${esc(h.kind)}">${h.kind === 'rising' ? 'RISING FIGURE' : 'HISTORICAL'}</i></b>`
         + `<span>${esc(h.role)}${h.origin === 'foreign' ? ` · from ${esc(h.nation)}` : ''}</span>`
         + `<span class="hero-use">${heroUse(h)}</span>`
-        + `<span class="hero-st">d20 ${die ? die.value : '—'} · ${esc(where)} · risk ${fmt(h.risk)}%/mo</span></span></div>`;
+        + `<span class="hero-st">d20 ${die ? die.value : '—'} · ${esc(where)} · risk ${fmt(h.risk)}%/mo</span>`
+        + `<span class="hero-fight">${h.fits_battle ? 'Fighter: usually goes to the front' : `Not a fighter: joins battles only when brave (courage ${Math.round(100 * (h.brave || 0))}%)`}</span>`
+        + heroBattleToggle(h) + '</span></div>';
     }).join('');
   }
 
+  function heroBattleToggle(h) {
+    return `<span class="hero-bt" role="group" aria-label="${esc(h.name)} in battle">`
+      + `<button type="button" class="btn btn-small hb-btn" data-hero="${esc(h.key)}" data-on="1" aria-pressed="${!h.keep_safe}">⚔ MAY FIGHT</button>`
+      + `<button type="button" class="btn btn-small hb-btn" data-hero="${esc(h.key)}" data-on="0" aria-pressed="${h.keep_safe}">🛡 KEEP SAFE</button></span>`;
+  }
+  function heroBattleToggled(key, on) {
+    const v = act(() => S.game.setHeroBattle(key, on));
+    if (v) applyView(v, { full: false });
+  }
   /** How a hero's die works this month, in one line: any section, the specialty bonus, the special rolls. */
   function heroUse(h) {
     const v = h.die ? h.die.value : null;
@@ -220,6 +243,7 @@
       const extras = [];
       if (sec.synergy) extras.push(`+${sec.synergy}% synergy`);
       if (sec.hero_bonus) extras.push(`+${sec.hero_bonus}% hero`);
+      if (sec.weather) extras.push(`${S.view.weather.regions[S.view.weather.home].icon} ${signed(sec.weather)}% weather`);
       if (sec.capped) extras.push('capped');
       const syn = extras.length ? `<span class="sec-syn">${extras.join(' · ')}</span>` : '';
       const sure = sec.sure ? '<span class="chip chip-sure">HERO 20: CANNOT FAIL</span>' : '';
@@ -261,14 +285,67 @@
     renderTray();
     renderHeroStrip();
     renderSections();
+    renderCommand();
     renderEndbar();
     renderBacklogBadge();
   }
 
+  // ---------------------------------------------------------------------------------------------- command (war)
+  const GAUGES = [['men', 'MEN', 'MILITARY'], ['arms', 'ARMS', 'ECONOMY'], ['supply', 'SUPPLY', 'LOGISTICS'], ['support', 'SUPPORT', 'DIPLOMACY']];
+  function renderCommand() {
+    const w = S.view.war;
+    const F = w.forces;
+    $('forces').innerHTML = GAUGES.map(([k, label, sec]) => {
+      const v = F[k];
+      const cls = v < 20 ? 'crit' : v < 40 ? 'low' : '';
+      return `<div class="gauge ${cls}" title="${esc(label)} is refilled by dice on ${esc(sec)}; battles and upkeep drain it">`
+        + `<span class="g-name">${esc(label)}</span><span class="g-bar"><i style="width:${Math.max(0, Math.min(100, v))}%"></i></span>`
+        + `<span class="g-val">${fmt(v, 0)}</span><span class="g-src">+ ${esc(secLabel(sec))} dice</span></div>`;
+    }).join('');
+    const o = w.order;
+    const list = o.mode === 'attack' ? w.targets.attack : o.mode === 'defend' ? w.targets.defend : [];
+    const label = (k) => (w.provinces.find((p) => p.key === k) || { label: k }).label;
+    const opts = (o.mode === 'defend' ? [`<option value=""${!o.target ? ' selected' : ''}>Auto: most threatened (${esc(label(w.threatened))})</option>`] : [])
+      .concat(list.map((k) => `<option value="${esc(k)}"${o.target === k ? ' selected' : ''}>${esc(label(k))}</option>`));
+    const est = w.estimate;
+    const ratioCls = est.ratio >= 1.2 ? 'up' : est.ratio < 0.9 ? 'down' : '';
+    const seg = ['attack', 'defend', 'hold'].map((m) => `<button type="button" class="btn btn-small order-btn" data-order="${m}" aria-pressed="${o.mode === m}">`
+      + `${m === 'attack' ? '⚔ ATTACK' : m === 'defend' ? '🛡 DEFEND' : '⏸ HOLD'}</button>`).join('');
+    $('orders').innerHTML = `<div class="order-seg" role="group" aria-label="This month's order">${seg}</div>`
+      + (o.mode !== 'hold' ? `<label class="order-target"><span>${o.mode === 'attack' ? 'Attack' : 'Defend'}</span>`
+        + `<select class="input order-sel" aria-label="Target province">${opts.join('') || '<option value="">No valid target</option>'}</select></label>` : '')
+      + `<p class="order-est">Your strength ~<b>${fmt(est.me, 0)}</b> vs enemy ~<b>${fmt(est.them, 0)}</b> `
+      + `<span class="ratio ${ratioCls}">×${fmt(est.ratio, 2)}</span> · MILITARY % multiplies it; MEN, ARMS and SUPPLY feed it.</p>`;
+    const rec = w.record;
+    $('cmdMeta').textContent = `battles ${rec.fought} · ${rec.won}W ${rec.lost}L ${rec.drawn}D`;
+    $('requests').innerHTML = w.requests.length
+      ? `<h3 class="plan-head">ALLY REQUESTS</h3>${w.requests.map(requestRow).join('')}` : '';
+  }
+  function requestRow(q) {
+    const head = `${flagSvg(q.flag, { cls: 'flag flag-rel', label: false })}<span class="rq-text">${esc(q.text)}`
+      + `<span class="rq-due">${q.status === 'accepted' ? 'ACCEPTED: you fight beside them when the month ends' : `answer by ${esc(q.due_ym)}`}</span></span>`;
+    const btns = q.status === 'open'
+      ? `<div class="rq-btns"><button type="button" class="btn btn-small rq-btn" data-req="${esc(q.id)}" data-accept="1">ACCEPT${q.type === 'supply' ? ' (−12 SUPPLY)' : ''}</button>`
+        + `<button type="button" class="btn btn-small rq-btn" data-req="${esc(q.id)}" data-accept="0">DECLINE</button></div>` : '';
+    return `<div class="rq-row">${head}${btns}</div>`;
+  }
+  function orderChanged(mode, target) {
+    const v = act(() => S.game.setOrder(mode, target || null));
+    if (v) applyView(v, { full: false });
+  }
+  function requestAnswered(id, accept) {
+    const v = act(() => S.game.answerRequest(id, accept));
+    if (v) { applyView(v, { full: false }); toast(accept ? 'Request accepted.' : 'Request declined (relations −6).'); }
+  }
+  function supportToggled(actor, on) {
+    const v = act(() => S.game.setSupport(actor, on));
+    if (v) applyView(v, { full: false });
+  }
+
   // ---------------------------------------------------------------------------------------------- backlog
-  const BACKLOG_ICON = { enemy_op: '⚔', objective: '★', decision: '⑂', relation: '🤝', hero: '👤', era: '⌛' };
+  const BACKLOG_ICON = { enemy_op: '⚔', objective: '★', decision: '⑂', relation: '🤝', hero: '👤', era: '⌛', request: '✉' };
   const BACKLOG_KIND = { enemy_op: 'ENEMY OPERATION', objective: 'ORDERS', decision: 'DECISION POINT', relation: 'RELATIONS',
-    hero: 'HERO', era: 'TIMELINE' };
+    hero: 'HERO', era: 'TIMELINE', request: 'ALLY REQUEST' };
   function goalRow(g) {
     return `<li class="goal${g.met ? ' met' : ''}"><span>${esc(g.label)} ${esc(g.op)} ${esc(g.target)}</span>`
       + `<span class="goal-now">now ${fmt(g.now)}${g.met ? ' ✓' : ''}</span></li>`;
@@ -296,6 +373,9 @@
           + `<button type="button" class="btn btn-small stance-btn" data-fork="${esc(x.key)}" data-stance="off" aria-pressed="${x.stance === 'off'}">GO OFF-ROAD: ${esc(x.off)}</button>`
           + `<button type="button" class="btn btn-small stance-btn" data-fork="${esc(x.key)}" data-stance="hist" aria-pressed="${x.stance === 'hist'}">FOLLOW HISTORY: ${esc(x.hist)}</button></div>`
         : '';
+      const reqBtns = x.kind === 'request' && !x.accepted
+        ? `<div class="rq-btns"><button type="button" class="btn btn-small rq-btn" data-req="${esc(x.id)}" data-accept="1">ACCEPT${x.type === 'supply' ? ' (−12 SUPPLY)' : ''}</button>`
+          + `<button type="button" class="btn btn-small rq-btn" data-req="${esc(x.id)}" data-accept="0">DECLINE</button></div>` : '';
       const tags = [x.adapted ? '<span class="chip chip-adapt">ADAPTED</span>' : '',
         x.kind === 'decision' && x.able ? '<span class="chip chip-ok">REQUIREMENTS MET</span>' : ''].join('');
       return `<article class="bl-item kind-${esc(x.kind)}${x.months === 0 ? ' due-now' : x.months <= 2 ? ' due-soon' : ''}">`
@@ -304,7 +384,7 @@
         + `<h3 class="bl-title">${esc(x.title)} ${tags}</h3>`
         + `<p class="bl-what">${esc(x.what)}</p>${goals}`
         + (x.fail ? `<p class="bl-fail">${esc(x.fail)}</p>` : '')
-        + `${stance}</article>`;
+        + `${stance}${reqBtns}</article>`;
     }).join('');
   }
   function stanceTapped(fork, stance) {
@@ -337,13 +417,18 @@
       + `<span class="rel-name">${esc(x.name)}<span class="rel-kind">${x.kind === 'patron' ? 'patron' : x.minor ? 'minor faction' : 'major faction'}</span></span>`
       + `<span class="rel-status st-${esc(x.status.replace(' ', '-').toLowerCase())}">${esc(x.status)}</span>`
       + `${relBar(x.score)}<span class="rel-score">${signed(x.score)}</span>`
-      + `<span class="rel-tags">${tag(x)}</span></div>`;
+      + `<span class="rel-tags">${tag(x)}</span>`
+      + (x.kind === 'faction' ? `<span class="rel-support" role="group" aria-label="Your stance toward ${esc(x.name)}">`
+        + `<button type="button" class="btn btn-small sup-btn" data-actor="${esc(x.key)}" data-on="1" aria-pressed="${Boolean(S.view.war.support[x.key])}">SUPPORT</button>`
+        + `<button type="button" class="btn btn-small sup-btn" data-actor="${esc(x.key)}" data-on="0" aria-pressed="${!S.view.war.support[x.key]}">IGNORE</button></span>` : '')
+      + '</div>';
     const mine = rel.rows.filter((x) => x.side === 'player');
     const theirs = rel.rows.filter((x) => x.side !== 'player');
     const group = (t, list) => (list.length ? `<h3 class="plan-head">${t}</h3>${list.map(row).join('')}` : '');
     $('rel').innerHTML = group('YOUR SIDE', mine) + group('ENEMY SIDE', theirs)
       + '<p class="plan-recent">DIPLOMACY dice send envoys (pick the target in the DIPLOMACY card). Successful ECONOMY dice pay allied militias. '
-      + 'Scores drift back toward history; a minor faction below −20 defects, and an enemy one above +20 joins you.</p>';
+      + 'SUPPORT a faction to send it supplies every month (1.5 SUPPLY): relations rise and it fights harder beside you. '
+      + 'Factions AT WAR with you join the enemy in battles. A minor faction below −20 defects; an enemy one above +20 joins you.</p>';
   }
   function envoyChanged(target) {
     const v = act(() => S.game.setEnvoy(target));
@@ -357,7 +442,9 @@
       + `<div class="hero-body"><b>${esc(h.name)} <i class="kind kind-${esc(h.kind)}">${h.kind === 'rising' ? 'RISING FIGURE' : 'HISTORICAL'}</i></b>`
       + `<span class="hero-role">${esc(h.role)}${h.origin === 'foreign' ? ` · from ${esc(h.nation)}` : ''}</span>`
       + `<span class="hero-meta">Best section ${esc(h.spec)} · ${h.status === 'active' ? `serving since ${esc(h.joined)}, until ${esc(h.until)} · risk ${fmt(h.risk)}%/mo` : h.status === 'lost' ? `LOST ${esc(h.left)}: ${esc(h.fate)}` : `left ${esc(h.left)}`}</span>`
-      + `<span class="hero-bio">${esc(h.bio)}</span></div></div>`;
+      + `<span class="hero-bio">${esc(h.bio)}</span>`
+      + (h.status === 'active' ? `<span class="hero-fight">${h.fits_battle ? 'Fighter' : 'Non-fighter'} · courage ${Math.round(100 * (h.brave || 0))}%</span>${heroBattleToggle(h)}` : '')
+      + '</div></div>';
     $('heroRoster').innerHTML = (hv.active.length ? `<h3 class="plan-head">SERVING</h3>${hv.active.map(card).join('')}` : '<p class="hint">No heroes serving right now.</p>')
       + (hv.gone.length ? `<h3 class="plan-head">GONE</h3>${hv.gone.slice().reverse().map(card).join('')}` : '')
       + '<div class="hero-help"><b>How hero dice work</b><ul>'
@@ -365,6 +452,9 @@
       + '<li>It adds <b>+1% per 2 points</b> to that section, plus <b>+5%</b> in the hero\'s best section (MILITARY, LOGISTICS, DIPLOMACY, COVERT or ECONOMY).</li>'
       + '<li>A <b>20</b> means the section cannot fail. A <b>1</b> gives nothing and exposes the hero.</li>'
       + '<li>Committed heroes can be killed, captured or fall from grace (about 1.5% a month in wartime MILITARY/COVERT, far more on a 1). Heroes left in reserve are almost safe.</li>'
+      + '<li><b>Heroes in battle.</b> When a battle is fought, fighters (MILITARY/COVERT specialists, field and covert people) usually go to the front; '
+      + 'others only if they are brave. Each hero at the front makes your side much stronger (+18% for a fighter, +8% otherwise), '
+      + 'but may be killed, wounded or captured, more likely in a defeat or a long fight. Set a hero to KEEP SAFE to keep them out of combat.</li>'
       + '<li>Up to 3 serve at once. <b>Who serves is dynamic.</b> Historical figures appear around their real dates only while your war stays close to history; '
       + 'the further it drifts (see HISTORY DRIFT at the top), the rarer they get. Otherwise new people rise: a random name, sex, role, specialty and career, '
       + 'local or foreign. A brilliant (critical) success or a faction you win over can bring someone forward.</li></ul></div>';
@@ -475,7 +565,8 @@
 
   // ---------------------------------------------------------------------------------------------- turn-start news
   const KICK_CLASS = [
-    [/^ENEMY OP SUCCEEDS|^OBJECTIVE FAILED|^DEFECTION|^HERO LOST/, 'bad'],
+    [/^ENEMY OP SUCCEEDS|^OBJECTIVE FAILED|^DEFECTION|^HERO LOST|^REQUEST IGNORED/, 'bad'],
+    [/^REQUEST|^SUPPORT|^ORDERS/, 'rel'],
     [/^ENEMY OP REPELLED|^OBJECTIVE MET|^WON OVER/, 'good'],
     [/^HERO/, 'hero'],
     [/^OFF-ROAD|^HISTORY HOLDS/, 'fork'],
@@ -485,7 +576,8 @@
   /** One dispatch → one or more news cards ({kicker, text, cls}). INTEL dispatches carry several notes. */
   function cardsFor(a) {
     if (a.kind === 'INTEL') {
-      return a.text.split(' ▸ ').map((piece) => {
+      // battles get their own animated cards; drop their one-line summaries here
+      return a.text.split(' ▸ ').filter((piece) => !/^BATTLE:/.test(piece)).map((piece) => {
         const m = piece.match(/^([A-Z][A-Z -]+):\s*(.*)$/);
         const kicker = m ? m[1] : 'INTEL';
         const cls = (KICK_CLASS.find(([re]) => re.test(kicker)) || [null, 'intel'])[1];
@@ -505,7 +597,101 @@
     return [{ kicker: cat, text: a.text, cls: a.category === 'status' ? 'status' : 'history' }];
   }
   function newsCard(c) {
+    if (c.battle) return battleCard(c.battle);
     return `<article class="ncard ncard-${esc(c.cls)}"><span class="ncard-kick">${esc(c.kicker)}</span><p class="ncard-text">${esc(c.text)}</p></article>`;
+  }
+  /** A battle card: both sides with their allies, two strength bars, a timed log that plays out, and the result. */
+  function battleCard(b) {
+    const allies = (list) => (list.length ? `<span class="bt-allies">with ${list.map((x) => esc(x.name)).join(', ')}</span>` : '');
+    const verb = b.attacker === 'player' ? 'You attack' : 'The enemy attacks';
+    return `<article class="ncard ncard-battle" data-battle="1">`
+      + `<span class="ncard-kick">BATTLE · ${esc(b.label)}</span><h4 class="bt-title">${esc(b.title)}</h4>`
+      + `<p class="bt-sub">${esc(verb)} · ${b.rounds} rounds · ${esc(b.weather.icon)} ${esc(b.weather.label)}</p>`
+      + (b.heroes.length ? `<p class="bt-heroes">${b.heroes.map((h) => `<span class="bt-hero${h.fate ? ' fallen' : ''}">⭐ ${esc(h.name)}${h.fate ? ` · ${esc(h.fate.toUpperCase())}` : ''}</span>`).join('')}</p>` : '')
+      + `<div class="bt-sides"><div class="bt-side me">${flagSvg(b.sides.me.flag, { cls: 'flag', label: false })}<b>${esc(b.sides.me.name)}</b>${allies(b.sides.me.allies)}</div>`
+      + `<div class="bt-side them"><b>${esc(b.sides.them.name)}</b>${allies(b.sides.them.allies)}</div></div>`
+      + '<div class="bt-bars"><div class="bt-bar me"><i style="width:100%"></i><span>100%</span></div>'
+      + '<div class="bt-bar them"><i style="width:100%"></i><span>100%</span></div></div>'
+      + `<ol class="bt-log">${b.log.map((l) => `<li class="${l.hero ? 'lg-hero' : l.weather ? 'lg-wx' : ''}" data-me="${l.me}" data-them="${l.them}"><time>${esc(l.t)}</time> ${esc(l.text)}</li>`).join('')}</ol>`
+      + `<div class="bt-result res-${esc(b.result)}">${b.result === 'won' ? 'VICTORY' : b.result === 'lost' ? 'DEFEAT' : 'STALEMATE'}</div>`
+      + '</article>';
+  }
+  // Staged reveal: cards appear one by one; a battle plays its log line by line. SKIP shows everything at once.
+  const REVEAL_CARD_MS = 750;
+  const REVEAL_LOG_MS = 520;
+  let revealTimer = null;
+  function setBattleStep(card, i) {
+    const items = card.querySelectorAll('.bt-log li');
+    const li = items[i];
+    li.classList.add('shown');
+    const me = Number(li.dataset.me), them = Number(li.dataset.them);
+    const bars = card.querySelectorAll('.bt-bar');
+    bars[0].querySelector('i').style.width = `${me}%`;
+    bars[0].querySelector('span').textContent = `${me}%`;
+    bars[1].querySelector('i').style.width = `${them}%`;
+    bars[1].querySelector('span').textContent = `${them}%`;
+    if (i === items.length - 1) card.querySelector('.bt-result').classList.add('shown');
+  }
+  function revealAll() {
+    clearTimeout(revealTimer);
+    for (const c of $('newsBody').querySelectorAll('.ncard, .news-due')) {
+      c.classList.add('shown');
+      if (c.dataset.battle) { const n = c.querySelectorAll('.bt-log li').length; for (let i = 0; i < n; i++) setBattleStep(c, i); }
+    }
+    finishReveal();
+  }
+  function finishReveal() {
+    S.revealing = false;
+    $('btnNewsClose').textContent = '[ TO THE BOARD ]';
+  }
+  function startReveal() {
+    const items = Array.from($('newsBody').querySelectorAll('.ncard, .news-due'));
+    if (!items.length || matchMedia('(prefers-reduced-motion: reduce)').matches) { revealAll(); return; }
+    S.revealing = true;
+    $('btnNewsClose').textContent = '[ SKIP ▸▸ ]';
+    let idx = 0;
+    const next = () => {
+      if (idx >= items.length) { finishReveal(); return; }
+      const el = items[idx++];
+      el.classList.add('shown');
+      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (el.dataset.battle) {
+        const n = el.querySelectorAll('.bt-log li').length;
+        let i = 0;
+        const step = () => {
+          if (i >= n) { revealTimer = setTimeout(next, REVEAL_CARD_MS); return; }
+          setBattleStep(el, i++);
+          revealTimer = setTimeout(step, REVEAL_LOG_MS);
+        };
+        revealTimer = setTimeout(step, 350);
+      } else revealTimer = setTimeout(next, REVEAL_CARD_MS);
+    };
+    revealTimer = setTimeout(next, 250);
+  }
+  // The month resolves instantly, but the result is shown after a 5 s "resolving" pause to slow the pace down.
+  const LOADING_MS = 5000;
+  const LOADING_LINES = ['Couriers ride through the night…', 'Staff officers pin the new front on the map…',
+    'Radio operators decode the night traffic…', 'Columns move out before dawn…', 'Field hospitals count the wounded…',
+    'Envoys wait in foreign anterooms…', 'Quartermasters tally rice, fuel and ammunition…'];
+  function showLoading(ym, then) {
+    setBusy(true);
+    $('loadTitle').textContent = `Resolving ${ym}…`;
+    $('loadOverlay').hidden = false;
+    const fill = $('loadFill');
+    fill.style.transition = 'none';
+    fill.style.width = '0%';
+    void fill.offsetWidth;
+    fill.style.transition = `width ${LOADING_MS}ms linear`;
+    fill.style.width = '100%';
+    let k = 0;
+    $('loadLine').textContent = LOADING_LINES[0];
+    const lines = setInterval(() => { k = (k + 1) % LOADING_LINES.length; $('loadLine').textContent = LOADING_LINES[k]; }, 1100);
+    setTimeout(() => {
+      clearInterval(lines);
+      $('loadOverlay').hidden = true;
+      setBusy(false);
+      then();
+    }, LOADING_MS);
   }
   function dueNow() {
     return S.view.backlog.filter((x) => x.months === 0 && x.kind !== 'era');
@@ -517,14 +703,17 @@
       : '';
     $('newsKicker').textContent = kicker;
     $('newsTitle').textContent = title;
+    const battles = res && res.battles ? res.battles.map((b) => ({ battle: b })) : [];
     $('newsBody').innerHTML = (intro ? `<p class="news-intro">${esc(intro)}</p>` : '')
       + (res ? `<div class="results news-results">${resultsStrip(res)}</div>` : '')
-      + `<div class="ncards">${cards.map(newsCard).join('')}</div>` + dueHtml;
+      + `<div class="ncards">${battles.concat(cards).map(newsCard).join('')}</div>` + dueHtml;
     $('newsOverlay').hidden = false;
     $('btnNewsClose').focus();
+    startReveal();
   }
   function closeNews() {
     if ($('newsOverlay').hidden) return;
+    if (S.revealing) { revealAll(); return; }
     $('newsOverlay').hidden = true;
     if (S.tab === 'board') $('btnEnd').focus({ preventScroll: true });
   }
@@ -610,10 +799,13 @@
   }
   function endTurn() {
     if (S.busy || !S.view || S.view.game.finished) return;
+    const ym = S.view.clock.ym;
     const r = act(() => S.game.endTurn());
     if (!r) return;
-    applyView(r.game, { flash: true });
-    newsForResolution(r.resolution);
+    showLoading(ym, () => {
+      applyView(r.game, { flash: true });
+      newsForResolution(r.resolution);
+    });
   }
   async function fastSim(months) {
     if (S.busy || !S.view || S.view.game.finished) return;
@@ -622,6 +814,7 @@
     try {
       const r = act(() => S.game.fastSim(months, 'advisor'));
       if (!r) return;
+      await new Promise((resolve) => { setBusy(false); showLoading(`${months} months`, resolve); });
       applyView(r.game, { flash: true });
       const first = r.summary[0];
       const last = r.summary[r.summary.length - 1];
@@ -738,6 +931,29 @@
     $('backlog').addEventListener('click', (ev) => {
       const b = ev.target.closest('.stance-btn');
       if (b) stanceTapped(b.dataset.fork, b.dataset.stance);
+      const q = ev.target.closest('.rq-btn');
+      if (q) requestAnswered(q.dataset.req, q.dataset.accept === '1');
+    });
+    $('orders').addEventListener('click', (ev) => {
+      const b = ev.target.closest('.order-btn');
+      if (b) orderChanged(b.dataset.order, null);
+    });
+    $('orders').addEventListener('change', (ev) => {
+      if (ev.target.classList.contains('order-sel')) orderChanged(S.view.war.order.mode, ev.target.value);
+    });
+    $('requests').addEventListener('click', (ev) => {
+      const q = ev.target.closest('.rq-btn');
+      if (q) requestAnswered(q.dataset.req, q.dataset.accept === '1');
+    });
+    for (const id of ['heroes', 'heroRoster']) {
+      $(id).addEventListener('click', (ev) => {
+        const b = ev.target.closest('.hb-btn');
+        if (b) heroBattleToggled(b.dataset.hero, b.dataset.on === '1');
+      });
+    }
+    $('rel').addEventListener('click', (ev) => {
+      const b = ev.target.closest('.sup-btn');
+      if (b) supportToggled(b.dataset.actor, b.dataset.on === '1');
     });
     $('btnMapSize').addEventListener('click', () => {
       const big = !$('mapWrap').classList.contains('big');

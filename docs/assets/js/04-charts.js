@@ -245,6 +245,9 @@
     return out;
   }
 
+  /** Crossed swords where a battle was fought this month. */
+  const battleMark = (x, y) => `<g filter="url(#mapShadow)" class="mp-battle"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="13" fill="#1b140b" stroke="#ffd25a" stroke-width="2"/>`
+    + `<text x="${x.toFixed(1)}" y="${(y + 6).toFixed(1)}" class="mp-swords">⚔</text></g>`;
   let hexBandD = null;
   /** The static layer: sea, raised Laos/Cambodia/Vietnam hex tiles with terrain color, labels and city pins. */
   function hexBase() {
@@ -302,7 +305,11 @@
     const unifiedSide = b.structure === 'unified_north' ? 'north' : b.structure === 'unified_south' ? 'south' : null;
     const strN = b.player_bloc === 'north' ? b.power : b.rival_strength / 50;
     const strS = b.player_bloc === 'south' ? b.power : b.rival_strength / 50;
+    // Province control comes from the engine (b.provinces); older callers fall back to the share profile.
+    const prov = b.provinces ? Object.fromEntries(b.provinces.map((p) => [p.key, p])) : null;
+    const ownerF = (f) => (f >= 0.65 ? 'north' : f <= 0.35 ? 'south' : 'contested');
     const owners = MAP_ZONES.map((z, i) => {
+      if (prov && prov[z.key]) return ownerF(prov[z.key].f);
       if (unifiedSide) return unifiedSide;
       const p = ((i + 0.5) / MAP_ZONES.length) * 100;
       return b.north_share >= p + 5 ? 'north' : b.north_share <= p - 5 ? 'south' : 'contested';
@@ -312,6 +319,8 @@
     const tint = { north: NORTH_COLOR, south: SOUTH_COLOR };
     const fillOf = (o) => (o === 'contested' ? 'url(#mapHatch)' : tint[o]);
     const laos = (lower) => {
+      const lk = lower ? 'laos_lower' : 'laos_upper';
+      if (prov && prov[lk]) return ownerF(prov[lk].f);
       if (unifiedSide) return unifiedSide;
       const s = b.north_share;
       return lower ? (s > 58 ? 'north' : s > 48 ? 'contested' : 'south') : (s > 40 ? 'north' : s > 30 ? 'contested' : 'south');
@@ -354,7 +363,13 @@
         if (nearFront) g += blocks(ax + 44, by + 14, 1, o === 'north' ? SOUTH_COLOR : NORTH_COLOR);
       }
       if (b.us && o === 'south' && nearFront) g += blocks(ax - 40, by + 18, 2, '#f4f7fb', 'disc');
+      if (prov && prov[z.key] && prov[z.key].battle) g += battleMark(ax + 70, ay - 18);
     });
+    // battles in Laos this month
+    if (prov) {
+      if (prov.laos_upper && prov.laos_upper.battle) g += battleMark(geoX(102.6), geoY(20.2));
+      if (prov.laos_lower && prov.laos_lower.battle) g += battleMark(geoX(105.4), geoY(16.4));
+    }
     // partition parallel (true latitude) or the front line
     const lat = b.structure === 'partition' && b.line ? b.line : frontLat;
     if (lat !== null && !unifiedSide) {
@@ -368,6 +383,18 @@
         g += `<g filter="url(#mapShadow)"><circle cx="${tx.toFixed(1)}" cy="${y.toFixed(1)}" r="13" fill="#8a2323" stroke="#ff8a8a" stroke-width="2"/>`
           + `<text x="${tx.toFixed(1)}" y="${(y + 6).toFixed(1)}" class="mp-warn">!</text></g>`
           + `<text x="${tx.toFixed(1)}" y="${(y - 20).toFixed(1)}" class="mp-threat">⚠ ${esc(b.threat.name)}</text>`;
+      }
+    }
+    // weather badges, one per climate region
+    if (b.weather) {
+      const spots = { north: [100.75, 23.0], central: [100.75, 16.6], south: [100.75, 12.2] };
+      for (const [reg, [lon, lat]] of Object.entries(spots)) {
+        const w = b.weather[reg];
+        if (!w) continue;
+        const x = geoX(lon), y = geoY(lat);
+        g += `<g filter="url(#mapShadow)"><rect x="${(x - 4).toFixed(1)}" y="${(y - 20).toFixed(1)}" width="138" height="30" rx="15" fill="#f3ead2" stroke="#2b2b2b"/>`
+          + `<text x="${(x + 10).toFixed(1)}" y="${(y + 1).toFixed(1)}" class="mp-wx-ico">${esc(w.icon)}</text>`
+          + `<text x="${(x + 26).toFixed(1)}" y="${(y - 1).toFixed(1)}" class="mp-wx">${esc(w.label)}</text></g>`;
       }
     }
     // cartouche

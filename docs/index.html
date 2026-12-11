@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-title" content="BOARD_CMD">
   <link rel="manifest" href="./manifest.json">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png">
-  <link rel="stylesheet" href="./assets/css/style.css?v=10">
+  <link rel="stylesheet" href="./assets/css/style.css?v=12">
 </head>
 <body>
   <a class="skip" href="#tray">Skip to dice tray</a>
@@ -42,6 +42,7 @@
       <span class="drift-bar" aria-hidden="true"><i id="driftFill"></i><b class="drift-rails"></b></span>
       <span class="drift-val" id="driftVal">0%</span>
     </div>
+    <div class="wx" id="wx" aria-label="This month's weather"></div>
     <p class="status-line" id="statusLine">Loading the board…</p>
   </header>
 
@@ -80,6 +81,16 @@
             <button class="btn btn-small" id="btnAutoPlace" type="button">[ ADVISOR PLACE ]</button>
             <button class="btn btn-small" id="btnClear" type="button">[ RETURN ALL ]</button>
           </div>
+        </div>
+
+        <div class="panel cmd-panel" aria-labelledby="cmdTitle">
+          <div class="panel-head">
+            <h2 class="panel-title" id="cmdTitle">COMMAND</h2>
+            <span class="panel-meta" id="cmdMeta">—</span>
+          </div>
+          <div class="forces" id="forces" aria-label="Your forces"></div>
+          <div class="orders" id="orders"></div>
+          <div class="requests" id="requests"></div>
         </div>
 
         <div class="sections" id="sections" aria-label="Theater sections"></div>
@@ -166,6 +177,16 @@
     <span>zero-AI · runs in your browser · saved locally</span>
   </footer>
 
+  <!-- ============================================================ month resolving -->
+  <div class="overlay loading-overlay" id="loadOverlay" hidden>
+    <div class="loading" role="status" aria-live="polite">
+      <span class="news-kicker" id="loadKicker">END OF MONTH</span>
+      <h2 class="news-title" id="loadTitle">Resolving…</h2>
+      <div class="loading-bar" aria-hidden="true"><i id="loadFill"></i></div>
+      <p class="loading-line" id="loadLine">Couriers ride through the night…</p>
+    </div>
+  </div>
+
   <!-- ============================================================ turn-start news -->
   <div class="overlay news-overlay" id="newsOverlay" hidden>
     <div class="dialog news" role="dialog" aria-modal="true" aria-labelledby="newsTitle">
@@ -211,10 +232,10 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <!-- Classic scripts, loaded in numeric order, sharing window.BC. Works on GitHub Pages and from file://. -->
-  <script src="./assets/js/01-templates.js?v=10"></script>
-  <script src="./assets/js/02-factions.js?v=10"></script>
-  <script src="./assets/js/03-engine.js?v=10"></script>
-  <script src="./assets/js/04-charts.js?v=10"></script>
-  <script src="./assets/js/05-app.js?v=10"></script>
+  <script src="./assets/js/01-templates.js?v=12"></script>
+  <script src="./assets/js/02-factions.js?v=12"></script>
+  <script src="./assets/js/03-engine.js?v=12"></script>
+  <script src="./assets/js/04-charts.js?v=12"></script>
+  <script src="./assets/js/05-app.js?v=12"></script>
 </body>
 </html>

@@ -232,12 +232,83 @@ data/                         local leftovers only (git-ignored)
   drift 40.
 * Old saves get `state.dyn` / `drift` through `ensureDyn`.
 
+## War: provinces, forces, battles
+
+* **Data** (`02-factions.js`):
+  * `PROVINCES`: 8 Vietnamese bands plus `laos_upper`/`laos_lower`, with `adj` and `home` factions;
+  * `HIST_TARGETS`: each bloc's historical targets by period;
+  * `BATTLE_TEXT`, `REQUESTS`;
+  * `OP_PROVINCE`: the rival ops fought as battles.
+* **State:** `state.war = {f[8], laos_upper, laos_lower, structure, order:{mode,target}, requests[], reqSeq, support{},
+  forces:{men,arms,supply,support}, record, month[]}`, created by `ensureWar` (old saves too).
+* **Provinces ↔ share:** north_share = 12.5 × Σ f.
+  * `syncProvinces` pushes any share change made elsewhere onto the front: gains go to the province with the
+    highest f < 1, losses to the lowest f > 0. A structure change refills cleanly, north first.
+  * Battles move a province's f, and `shareFromProvinces` then sets the share.
+  * It is called at the start of the month, before the fighting, after the status machine, and in `view()`.
+* **Forces** (`forcesMonth`): a success with dice gives (a + b × pips) × (1 − gauge/130). Upkeep is
+  0.5 + 0.9 × intensity on MEN, 0.7 + 1.3 on SUPPLY and 0.4 + 0.8 on ARMS; SUPPORT drifts toward diplomacy.
+* **Strength:**
+  * player = 32 × (0.35 men + 0.35 arms + 0.3 supply)/50 × (0.6 + MILITARY odds/100) × posture × (1 + covert/400)
+    + counter pips + support + faction power + US help;
+  * rival = 40 × strength/50 × (1 + 0.5 × intensity) × (0.85–1.15) + 4 × op power;
+  * posture: DEFEND on the struck province ×1.35, DEFEND elsewhere ×1.12, ATTACK ×0.95, HOLD ×1.15;
+  * attacks pay 6 SUPPLY and 4 ARMS up front, and the enemy heartland fights ×1.3.
+* **Battles** (`fightBattle`): up to 6 timed rounds, each side dealing str × U(0.10, 0.20) × d6/3.5.
+  * A side at ≤ 30% loses. Otherwise a ratio above 1.25 wins and anything closer is a draw.
+  * `applyBattle`: the province shifts 0.45–0.75 toward the winning attacker (0.15 back toward a winning defender,
+    0.08 on a draw). MEN drain by 30 × loss; ARMS and SUPPLY drain per round. Rival strength −10 × loss; allies'
+    relations change.
+  * In Era III with a unified country it moves sovereignty instead.
+* **Each month** (`warMonth`):
+  * a rival attack with chance (0.12 + 0.28 × intensity) × (0.7 + 0.6 × drift/100) × rival strength/50. The target
+    comes from `HIST_TARGETS` while on the rails (80%), otherwise the weakest reachable province;
+  * the player's ATTACK;
+  * battles for accepted requests.
+  * Ops in `OP_PROVINCE` are fought as battles inside `runRivalOps`, and keep their win/lose effects.
+* **Requests** (`requestsMonth`): chance 0.05 + 0.06 × drift/100 from an allied faction with score ≥ 15, at most 2
+  open. Types are defend, attack and supply.
+  * DECLINE costs −6 and an expired request −10.
+  * A supply request costs 12 SUPPLY and gives +10.
+  * Accepted battles are fought the next month: +8 on a win, +3 on a draw, −3 on a loss.
+* **SUPPORT** (`setSupport`) costs 1.5 SUPPLY a month for +1.2 relations, and gives ×1.5 weight in battles.
+* **API:** `Game.setOrder(mode, target)`, `answerRequest(id, accept)`, `setSupport(actor, on)`. The advisor picks
+  orders and answers requests (`advisorWar`) and refills low gauges.
+* `resolution.battles` carries each battle (sides, allies, timed log with both strengths, result) for the UI's
+  animated cards. Battle summaries also go into INTEL as `BATTLE: …`; the news popup filters them out, because it
+  shows the cards.
+
+## Weather and heroes in battle
+
+* **Data:** `WEATHER` holds clear, dry, fog, heat, rain, flood and typhoon. Each has `sec` (odds shift), `battle`
+  (attack, defend and air multipliers), `drain` and `note`. `CLIMATE` gives seasonal weights for the north, central
+  and south regions, and `PROVINCE_CLIMATE` maps provinces to regions.
+* `ensureWeather(s)` rolls the current month's weather once per region with `rngFor(seed, turn, 'weather:<region>')`
+  and stores it in `state.weather`. It is visible before END TURN.
+* **Effects:**
+  * Section odds: `sectionOdds(base, values, heroBonusPct, weatherPct)` uses the player's home region (north bloc →
+    north, south bloc → south) and is floored at 5%.
+  * `forcesMonth` subtracts `drain`.
+  * `fightBattle` multiplies each side by attack or defend, and the side with air power (`airSide`: south in Era I
+    from 1950, and in Era II under US intervention) by `air`.
+* **Heroes in battle:** `heroBattleJoin` lets up to 2 heroes go to the front unless they are `keepSafe`.
+  * Chance: 0.45 + 0.4 × courage for fighters (`heroFits`: MILITARY/COVERT spec or field/covert type), else
+    0.04 + 0.22 × courage. Courage (`heroBrave`) is fixed per game.
+  * Bonus: ×(1 + 0.18 per fighter, 0.08 otherwise) on the player's side.
+  * `heroesAfterBattle`: loss chance 0.06, +0.10 in a defeat, +0.04 for ≥ 5 rounds, + 0.1 × own losses; ×0.85 for
+    fighters, ×1.3 otherwise. Fates are killed 55%, wounded 25%, captured 20%, through `loseHero`. Log lines come
+    from `HERO_BATTLE_TEXT`.
+  * `Game.setHeroBattle(key, allowed)`.
+
 ## Backlog & news (UI)
 
 * `view().backlog` (`backlogView`) is the to-do list the BACKLOG tab renders, sorted by `months`. Each item is
   `{kind, title, due, months, what, fail, ...}`. Kinds: `enemy_op`, `objective`, `decision` (carries
   `key`/`stance`/`goals` for the stance buttons), `relation`, `hero`, `era`. `effectText(eff)` turns an effect
   bundle into readable text.
+* END TURN shows a 5 s "Resolving…" overlay (`showLoading`, `LOADING_MS`). The news cards then reveal one by one
+  (`startReveal`: 750 ms per card, 520 ms per battle-log line), and SKIP reveals everything at once
+  (`revealAll`).
 * The turn-start news popup is UI-only (`05-app.js`). It renders `resolution.announcements` as cards and splits
   each INTEL dispatch on ` ▸ `, so keep that separator and the `KICKER: text` prefixes in plan narration.
 * The map is `renderBoardMap(svg, data)` in `04-charts.js`: a **hex map built from real geography**.

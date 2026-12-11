@@ -7,7 +7,9 @@
 //   IMPROVISED_OPS what the rival does instead once the war has left the historical path;
 //   ACTORS/PATRONS/REL_*  relations: other factions and foreign patrons, their scores toward you and history's shifts;
 //   HEROES/HERO_FATES     historical heroes & influencers (bonus D20, can be lost);
-//   dynamic history       drift rails, name/culture/role pools for generated heroes, order/op/incident templates.
+//   dynamic history       drift rails, name/culture/role pools for generated heroes, order/op/incident templates;
+//   war                   provinces, historical targets, battle narration, ally requests, ops fought as battles;
+//   weather               weather types and their effects, seasonal climate per region, heroes-in-battle lines.
 // Pure data (plus small name functions); 03-engine.js evaluates it deterministically.
 (function (root) {
   'use strict';
@@ -848,7 +850,101 @@
     ['A refugee dispute strains ties with {actor}.', -9, -3], ['A secret meeting with {actor} goes well.', 5, 12],
   ];
 
+  // ============================================================================================ 7) war: provinces & battles
+  // Vietnam's 8 bands (north→south) are provinces whose northern control fractions add up to the northern share; Laos is
+  // two more provinces fought over by the Lao factions. `home` = factions that see the province as theirs (they ask
+  // for help there).
+  const PROVINCES = [
+    { key: 'viet_bac', label: 'Viet Bac', adj: ['red_river', 'laos_upper'], home: ['viet_minh'] },
+    { key: 'red_river', label: 'Red River Delta', adj: ['viet_bac', 'thanh_nghe'], home: ['viet_minh', 'french_union'] },
+    { key: 'thanh_nghe', label: 'Thanh–Nghe', adj: ['red_river', 'quang_tri', 'laos_upper'], home: ['viet_minh'] },
+    { key: 'quang_tri', label: 'Quang Tri', adj: ['thanh_nghe', 'central_coast', 'laos_lower'], home: [] },
+    { key: 'central_coast', label: 'Central Coast', adj: ['quang_tri', 'highlands', 'laos_lower'], home: ['state_of_vietnam'] },
+    { key: 'highlands', label: 'Central Highlands', adj: ['central_coast', 'saigon', 'laos_lower'], home: ['nlf'] },
+    { key: 'saigon', label: 'Saigon–Gia Dinh', adj: ['highlands', 'mekong'], home: ['state_of_vietnam', 'cao_dai', 'french_union'] },
+    { key: 'mekong', label: 'Mekong Delta', adj: ['saigon'], home: ['nlf', 'hoa_hao'] },
+    { key: 'laos_upper', label: 'Upper Laos', adj: ['viet_bac', 'thanh_nghe', 'laos_lower'], home: ['pathet_lao', 'royal_lao'], laos: true },
+    { key: 'laos_lower', label: 'Lower Laos', adj: ['laos_upper', 'quang_tri', 'central_coast', 'highlands'], home: ['royal_lao', 'pathet_lao'], laos: true },
+  ];
+  /** Where each side historically struck, by period (used while history holds; off-road the AI picks weak spots). */
+  const HIST_TARGETS = [
+    { from: 1945, to: 1946, north: ['saigon', 'mekong'], south: ['red_river', 'saigon'] },
+    { from: 1947, to: 1949, north: ['red_river', 'mekong'], south: ['viet_bac', 'red_river'] },
+    { from: 1950, to: 1952, north: ['viet_bac', 'red_river', 'laos_upper'], south: ['red_river', 'thanh_nghe'] },
+    { from: 1953, to: 1954, north: ['laos_upper', 'viet_bac', 'red_river'], south: ['viet_bac', 'laos_upper'] },
+    { from: 1955, to: 1963, north: ['mekong', 'highlands', 'laos_lower'], south: ['mekong', 'highlands'] },
+    { from: 1964, to: 1969, north: ['highlands', 'quang_tri', 'saigon', 'central_coast'], south: ['highlands', 'quang_tri', 'laos_lower'] },
+    { from: 1970, to: 1975, north: ['quang_tri', 'highlands', 'saigon', 'laos_lower'], south: ['laos_lower', 'quang_tri'] },
+  ];
+  /** Battle narration. {A} attacker, {D} defender, {P} province, {X} an allied faction joining, {W}/{L} winner/loser. */
+  const BATTLE_TEXT = {
+    open: ['{A} artillery opens up on {D} positions around {P}.', '{A} infantry moves out under cover of morning fog.',
+      '{D} scouts spot {A} columns on the roads into {P}.', 'Mortars and machine guns start the fight for {P}.',
+      '{A} sappers cut the wire around a {D} outpost at night.'],
+    pressA: ['{A} assault waves hit the {D} line.', '{A} outflanks {D} in the paddies.', 'A strongpoint held by {D} falls to {A} sappers.',
+      '{A} reinforcements arrive by night march.', 'Supply carriers get through to {A} under fire.'],
+    pressD: ['{D} counterattacks at dusk and retakes a hill.', '{D} artillery breaks up an assault by {A}.',
+      '{D} ambushes a column of {A} on the road.', 'Monsoon rain bogs down {A} supply columns.', '{D} snipers pin down {A} officers.'],
+    ally: ['{X} joins the fight on the flank.', '{X} sends a battalion to {P}.', '{X} guides the column through the hills.'],
+    win: ['{W} breaks through; {L} falls back from {P}.', '{L} is routed and abandons {P}.', '{W} holds {P}; {L} withdraws exhausted.'],
+    draw: ['Both sides dig in; the fighting dies down around {P}.', 'Neither side can break through at {P}; the line holds where it was.'],
+  };
+  /** Requests allies send. {P} province, {E} enemy. */
+  const REQUESTS = {
+    defend: ['{F} asks you to help defend {P} against {E}.', '{F} is hard pressed in {P} and begs for reinforcements.'],
+    attack: ['{F} proposes a joint attack on {E} in {P}.', '{F} wants your help to drive {E} out of {P}.'],
+    supply: ['{F} asks for supplies and ammunition.', '{F} needs rice, fuel and ammunition to keep fighting.'],
+  };
+
+  /** Enemy operations that are fought as battles in a province (the rest stay as raids, bombing or covert drives). */
+  const OP_PROVINCE = {
+    lea: 'viet_bac', castor: 'viet_bac', lorraine: 'red_river', delattre: 'red_river', junction_city: 'saigon', lam_son: 'laos_lower',
+    nambo: 'saigon', hanoi_rising: 'red_river', border_campaign: 'viet_bac', vinh_yen: 'red_river', dbp_siege: 'viet_bac',
+    dong_khoi: 'mekong', ap_bac: 'mekong', ia_drang: 'highlands', tet: 'central_coast', easter: 'quang_tri', hcm_campaign: 'saigon',
+    vi_xuyen: 'viet_bac',
+  };
+
+  // ============================================================================================ 8) weather
+  // Each month every climate region gets a weather type, rolled from its real seasonal pattern. `sec` = section odds
+  // shift (%) in the player's home region; `battle` = strength multipliers (attack, defend, air = the side with air
+  // power); `drain` = extra monthly loss of forces.
+  const WEATHER = {
+    clear: { label: 'Clear skies', icon: '☀', sec: { MILITARY: 3, DIPLOMACY: 2 }, battle: { attack: 1.0, defend: 1.0, air: 1.12 },
+      note: 'Clear skies: aircraft and artillery observers see everything.' },
+    dry: { label: 'Dry season', icon: '🌤', sec: { LOGISTICS: 4, ECONOMY: 2 }, battle: { attack: 1.06, defend: 1.0, air: 1.1 },
+      note: 'Dry season: roads are firm and columns move fast.' },
+    fog: { label: 'Fog and drizzle', icon: '🌫', sec: { COVERT: 6, MILITARY: 2, LOGISTICS: -2 }, battle: { attack: 1.12, defend: 0.95, air: 0.7 },
+      note: 'Fog and drizzle (crachin) hide the attackers until they are on the wire.' },
+    heat: { label: 'Heat wave', icon: '🔥', sec: { ECONOMY: -3, MILITARY: -2 }, battle: { attack: 0.92, defend: 0.96, air: 1.0 },
+      note: 'A heat wave: men collapse on the march.' },
+    rain: { label: 'Monsoon rain', icon: '🌧', sec: { LOGISTICS: -6, MILITARY: -3, COVERT: 3 }, battle: { attack: 0.85, defend: 1.05, air: 0.8 },
+      drain: { supply: 1 }, note: 'Monsoon rain turns the roads to mud; attacks bog down.' },
+    flood: { label: 'Floods', icon: '🌊', sec: { ECONOMY: -8, LOGISTICS: -8 }, battle: { attack: 0.8, defend: 1.0, air: 0.8 },
+      drain: { supply: 1.5 }, note: 'Floods drown the paddies and wash out the bridges.' },
+    typhoon: { label: 'Typhoon', icon: '🌀', sec: { LOGISTICS: -12, ECONOMY: -6, MILITARY: -6 }, battle: { attack: 0.7, defend: 0.85, air: 0.5 },
+      drain: { supply: 2, arms: 1 }, note: 'A typhoon tears through: both sides take cover.' },
+  };
+  /** Seasonal weights per climate region: [months, {type: weight}] (months 1-12). */
+  const CLIMATE = {
+    north: [[[12, 1, 2, 3], { fog: 45, clear: 30, dry: 25 }], [[4, 5, 6], { heat: 30, clear: 35, rain: 35 }],
+      [[7, 8, 9, 10], { rain: 45, typhoon: 20, flood: 15, clear: 20 }], [[11], { clear: 50, rain: 30, dry: 20 }]],
+    central: [[[9, 10, 11, 12], { rain: 40, typhoon: 25, flood: 20, clear: 15 }], [[1, 2, 3, 4], { dry: 40, clear: 40, fog: 20 }],
+      [[5, 6, 7, 8], { heat: 40, clear: 40, rain: 20 }]],
+    south: [[[5, 6, 7, 8, 9, 10], { rain: 60, clear: 20, flood: 10, heat: 10 }], [[11, 12, 1, 2, 3, 4], { dry: 60, clear: 30, heat: 10 }]],
+  };
+  /** Which climate region each province sits in. */
+  const PROVINCE_CLIMATE = { viet_bac: 'north', red_river: 'north', thanh_nghe: 'north', laos_upper: 'north', quang_tri: 'central',
+    central_coast: 'central', highlands: 'central', laos_lower: 'central', saigon: 'south', mekong: 'south' };
+  /** Heroes in battle: lines for the log. {H} hero, {P} province. */
+  const HERO_BATTLE_TEXT = {
+    join: ['{H} goes to the front at {P}.', '{H} takes personal command at {P}.', '{H} rallies the troops at {P}.'],
+    killed: ['{H} falls in the fighting at {P}.', '{H} is struck down leading a counterattack.'],
+    wounded: ['{H} is badly wounded and carried from the field.'],
+    captured: ['{H} is cut off and captured.'],
+  };
+
   BC.factions = { FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, IMPROVISED_OPS, ACTORS, PATRONS, REL_START,
     REL_ERA3, REL_EVENTS, HEROES, HERO_FATES, DRIFT_RAILS, HIST_SHARE, CORE_ANCHORS, NAMES, CULTURES, ROLES, SPEC_PHRASE,
-    HERO_EXITS, ORDER_TEMPLATES, ORDER_PLACES, OP_NAMES, REL_INCIDENTS };
+    HERO_EXITS, ORDER_TEMPLATES, ORDER_PLACES, OP_NAMES, REL_INCIDENTS, PROVINCES, HIST_TARGETS, BATTLE_TEXT, REQUESTS,
+    OP_PROVINCE, WEATHER, CLIMATE, PROVINCE_CLIMATE, HERO_BATTLE_TEXT };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -42,10 +42,10 @@ out.odds = { none: E.sectionOdds(40, []), one6: E.sectionOdds(40, [6]), two6: E.
   const g = new E.Game(E.memoryStorage());
   let v = g.newGame({ seed: 1945, side: 'north', dice: 5 });
   const flow = {};
-  flow.start = { ym: v.clock.ym, turn: v.clock.turn, era: v.clock.era, dice: v.dice, sections: v.sections.map((s) => [s.key, s.base, s.boosted]),
+  flow.start = { ym: v.clock.ym, turn: v.clock.turn, era: v.clock.era, dice: v.dice, sections: v.sections.map((s) => [s.key, s.base, s.boosted, s.weather]),
     briefing: v.feed.some((a) => a.kind === 'BRIEFING') };
   const top = v.dice.slice().sort((a, b) => b.value - a.value);
-  const milBase = v.sections.find((s) => s.key === 'MILITARY').base;
+  const milBase = v.sections.find((s) => s.key === 'MILITARY').base + v.sections.find((s) => s.key === 'MILITARY').weather;
   v = g.assign(top[0].die_id, 'MILITARY');
   const mil1 = v.sections.find((s) => s.key === 'MILITARY').boosted;
   v = g.assign(top[1].die_id, 'MILITARY');
@@ -230,12 +230,17 @@ for (const side of ['north', 'south']) {
   {
     const g = new E.Game(E.memoryStorage());
     g.newGame({ seed: 33, faction: 'viet_minh' });
-    playTo(g, 1964, 12);
+    playTo(g, 1964, 9);
     const s = g.save.state;
-    s.structure = 'partition'; s.line = 13; s.flags.us_intervention = true; s.status = 'superpower_escalation';
-    s.m.diplomacy = 5; // make DIPLOMACY the clear weakest front
     delete s.plan.ops.rolling_thunder;
-    g.fastSim(1, 'hold');
+    // Rolling Thunder must happen in this test (its date shifts per game; drift could otherwise skip it).
+    for (let i = 0; i < 8 && !(s.plan.ops.rolling_thunder && s.plan.ops.rolling_thunder.status === 'warned'); i++) {
+      s.structure = 'partition'; s.line = 13; s.flags.us_intervention = true; s.status = 'superpower_escalation';
+      s.north_share = 55; // a live war along the line, not a collapsed side
+      s.m.diplomacy = 5; // make DIPLOMACY the clear weakest front
+      if (s.dyn) s.dyn.roll['op:rolling_thunder'] = true;
+      g.fastSim(1, 'hold');
+    }
     const st = s.plan.ops.rolling_thunder;
     P.adapt = st ? { adapted: st.adapted, counter: st.counter, power: st.power } : null;
   }
@@ -245,7 +250,9 @@ for (const side of ['north', 'south']) {
     const run = (dice) => {
       const g = new E.Game(E.memoryStorage());
       g.newGame({ seed: 44, faction: 'viet_minh' });
-      playTo(g, 1947, 10);
+      // Play well (the advisor keeps the forces up) until the month Operation Lea lands.
+      const due = () => g.save.state.plan.ops.lea && g.save.state.plan.ops.lea.status === 'warned' && g.save.state.plan.ops.lea.turn === g.save.state.turn;
+      while (!due() && g.save.state.turn < E.turnOf(1948, 6)) g.fastSim(1, 'advisor');
       const op = g.save.state.plan.ops.lea;
       const alloc = {};
       if (dice) for (const d of g.save.dice) alloc[d.die_id] = op ? op.counter : 'MILITARY';
@@ -485,6 +492,137 @@ for (const side of ['north', 'south']) {
   }
   out.heroes = H;
 }
+
+// ------------------------------------------------------------------------------------------------ war: provinces & battles
+{
+  const W = {};
+  const step = (g, strategy) => { g.fastSim(1, strategy); return g.save.last; };
+  // Full campaigns: provinces stay in step with the share, battles happen with participants, timed logs and results.
+  W.campaigns = [];
+  for (const [faction, strategy] of [['viet_minh', 'advisor'], ['viet_minh', 'hold'], ['state_of_vietnam', 'advisor'], ['pathet_lao', 'advisor']]) {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 90, faction });
+    let maxGap = 0, battles = 0, results = new Set(), timed = true, withAllies = 0, opBattles = 0, histHits = 0, histTotal = 0;
+    while (!g.save.state.finished) {
+      const res = step(g, strategy);
+      const s = g.save.state;
+      const share = 12.5 * s.war.f.reduce((a, b) => a + b, 0);
+      if (s.era !== 'III') maxGap = Math.max(maxGap, Math.abs(share - s.north_share));
+      for (const b of res.battles) {
+        battles += 1;
+        results.add(b.result);
+        if (!b.log.every((l) => /^Day \d+ \d\d:\d\d$/.test(l.t))) timed = false;
+        if (b.sides.me.allies.length || b.sides.them.allies.length) withAllies += 1;
+        if (/^Operation |Siege|Offensive|Campaign/.test(b.title)) opBattles += 1;
+      }
+    }
+    const v = g.view();
+    W.campaigns.push({ faction, strategy, maxGap: Math.round(maxGap * 100) / 100, battles, results: [...results].sort(), timed, withAllies,
+      opBattles, record: v.war.record, finished: v.game.finished, forces: v.war.forces });
+  }
+  // Forces: dice refill them, upkeep and battles drain them.
+  {
+    const a = new E.Game(E.memoryStorage()); a.newGame({ seed: 91, faction: 'viet_minh' });
+    const h = new E.Game(E.memoryStorage()); h.newGame({ seed: 91, faction: 'viet_minh' });
+    for (let i = 0; i < 24; i++) { a.fastSim(1, 'advisor'); h.fastSim(1, 'hold'); }
+    const sum = (F) => F.men + F.arms + F.supply;
+    W.forces = { advisor: Math.round(sum(a.save.state.war.forces)), hold: Math.round(sum(h.save.state.war.forces)) };
+  }
+  // Orders: an ATTACK order starts a battle in a province the player does not fully hold.
+  {
+    const g = new E.Game(E.memoryStorage()); g.newGame({ seed: 92, faction: 'french_union' });
+    let v = g.setOrder('attack', null);
+    const target = v.war.order.target;
+    let bad = false;
+    try { g.setOrder('charge', null); } catch (e) { bad = e instanceof E.GameError; }
+    const res = g.endTurn(Object.fromEntries(g.save.dice.map((d) => [d.die_id, 'MILITARY']))).resolution;
+    const assault = res.battles.find((b) => b.attacker === 'player');
+    W.order = { target, fought: Boolean(assault), prov: assault ? assault.prov : null, bad };
+  }
+  // Requests and support: answering moves relations and supplies.
+  {
+    const g = new E.Game(E.memoryStorage()); g.newGame({ seed: 93, faction: 'viet_minh' });
+    let got = null;
+    for (let i = 0; i < 120 && !got; i++) { g.fastSim(1, 'hold'); got = g.save.state.war.requests.find((q) => q.status === 'open'); }
+    const out = { got: Boolean(got) };
+    if (got) {
+      const e = g.save.state.rel.actors[got.actor];
+      const before = e.score;
+      g.answerRequest(got.id, false);
+      out.declineDelta = Math.round(e.score - before);
+    }
+    const g2 = new E.Game(E.memoryStorage()); g2.newGame({ seed: 94, faction: 'viet_minh' });
+    const ally = Object.entries(g2.save.state.rel.actors).find(([k, e]) => e.active && E.FACTIONS[k]);
+    const supply0 = g2.save.state.war.forces.supply;
+    g2.setSupport(ally[0], true);
+    const score0 = ally[1].score;
+    g2.endTurn({});
+    out.support = { supplyDrop: Math.round((supply0 - g2.save.state.war.forces.supply) * 10) / 10, scoreUp: g2.save.state.rel.actors[ally[0]].score > score0 - 1 };
+    W.requests = out;
+  }
+  out.war = W;
+}
+
+// ------------------------------------------------------------------------------------------------ weather & heroes in battle
+{
+  const X = {};
+  // Seasons: 3 campaigns' worth of months per region.
+  const tally = { northWinterFog: 0, northWinter: 0, southWetRain: 0, southWet: 0, southTyphoon: 0, northJanTyphoon: 0 };
+  let oddsConsistent = true, battlesWithWeather = 0, battles = 0;
+  for (const seed of [71, 72, 73]) {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed, faction: 'viet_minh' });
+    for (let i = 0; i < 300; i++) {
+      const v = g.view();
+      const m = v.clock.month;
+      const w = v.weather.regions;
+      if ([12, 1, 2, 3].includes(m)) { tally.northWinter += 1; if (w.north.type === 'fog') tally.northWinterFog += 1; }
+      if (m >= 5 && m <= 10) { tally.southWet += 1; if (w.south.type === 'rain') tally.southWetRain += 1; }
+      if (w.south.type === 'typhoon') tally.southTyphoon += 1;
+      if (m === 1 && w.north.type === 'typhoon') tally.northJanTyphoon += 1;
+      for (const sec of v.sections) if (sec.weather !== v.weather.sec[sec.key]) oddsConsistent = false;
+      g.fastSim(1, 'advisor');
+      for (const b of g.save.last.battles) {
+        battles += 1;
+        if (b.weather && b.log.some((l) => l.weather)) battlesWithWeather += 1;
+      }
+    }
+  }
+  X.seasons = { northWinterFog: r2(tally.northWinterFog / tally.northWinter), southWetRain: r2(tally.southWetRain / tally.southWet),
+    southTyphoon: tally.southTyphoon, northJanTyphoon: tally.northJanTyphoon };
+  X.oddsConsistent = oddsConsistent;
+  X.battleWeather = [battlesWithWeather, battles];
+  // Heroes in battle: same seed, same moves, heroes allowed vs KEEP SAFE.
+  const runA = new E.Game(E.memoryStorage()); runA.newGame({ seed: 75, faction: 'viet_minh' });
+  const runB = new E.Game(E.memoryStorage()); runB.newGame({ seed: 75, faction: 'viet_minh' });
+  let pair = null, bHeroes = 0;
+  for (let i = 0; i < 120 && !pair; i++) {
+    for (const k of Object.keys(runB.save.state.heroes.roster)) if (runB.save.state.heroes.roster[k].status === 'active') runB.setHeroBattle(k, false);
+    runA.fastSim(1, 'advisor');
+    runB.fastSim(1, 'advisor');
+    bHeroes += runB.save.last.battles.reduce((a, b) => a + b.heroes.length, 0);
+    const a = runA.save.last.battles.find((b) => b.heroes.length);
+    if (a) {
+      const b = runB.save.last.battles.find((x) => x.prov === a.prov && x.attacker === a.attacker);
+      if (b) pair = { withHeroes: a.sides.me.str, without: b.sides.me.str, heroes: a.heroes.map((h) => h.name) };
+    }
+  }
+  X.pair = pair;
+  X.keepSafeHeroes = bHeroes;
+  // Across campaigns heroes fight, and some fall.
+  let joins = 0, fallen = 0;
+  for (const seed of [76, 77, 78]) {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed, faction: 'state_of_vietnam' });
+    while (!g.save.state.finished) {
+      g.fastSim(1, 'advisor');
+      for (const b of g.save.last.battles) { joins += b.heroes.length; fallen += b.heroes.filter((h) => h.fate).length; }
+    }
+  }
+  X.heroFight = { joins, fallen };
+  out.weather = X;
+}
+function r2(v) { return Math.round(v * 100) / 100; }
 
 // ------------------------------------------------------------------------------------------------ determinism
 {

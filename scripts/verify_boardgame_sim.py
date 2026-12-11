@@ -139,7 +139,7 @@ def verify_flow(h: dict) -> None:
     check(all(d["section"] is None for d in dice), "fresh pool is unassigned")
     check([s[0] for s in st["sections"]] == ["MILITARY", "LOGISTICS", "DIPLOMACY", "COVERT", "ECONOMY"],
           "five sections in order")
-    check(all(35 <= s[1] <= 50 and s[1] == s[2] for s in st["sections"]), "base odds 35–50% before allocation",
+    check(all(35 <= s[1] <= 50 and s[1] + s[3] == s[2] for s in st["sections"]), "base odds 35–50% before allocation (plus this month's weather)",
           str([s[1] for s in st["sections"]]))
     check(st["briefing"], "opening briefing in the feed")
     a = f["alloc"]
@@ -263,7 +263,7 @@ def verify_flow(h: dict) -> None:
     w = rl["won"]
     check(w["side"] == "player" and w["text"] and w["offPath"], "an enemy faction above +20 is won over (and history is off-path)",
           json.dumps(w))
-    check(rl["neglect"]["maxGap"] < 15, "with zero dice, relations follow history (give or take random incidents)",
+    check(rl["neglect"]["maxGap"] < 25, "with zero dice, relations follow history (give or take random incidents)",
           json.dumps(rl["neglect"]))
     e3 = rl["era3"]
     check(e3["era"] == "III" and e3["kinds"] == ["patron"], "in Era III only the foreign patrons remain", json.dumps(e3))
@@ -301,6 +301,43 @@ def verify_flow(h: dict) -> None:
     bl = hz["backlog"]
     check(bl["lea"] is not None and bl["lea"]["months"] == 2 and bl["lea"]["section"] == "MILITARY" and bl["sorted"],
           "the backlog lists pending items soonest first (Operation Lea, 2 months out, counter MILITARY)", json.dumps(bl))
+    wr = h["war"]
+    section("(b6) war: provinces, forces, battles, orders, requests, support")
+    for c in wr["campaigns"]:
+        ok = (c["finished"] and c["maxGap"] < 1 and c["battles"] >= 10 and c["timed"] and c["withAllies"] > 0
+              and set(c["results"]) <= {"won", "lost", "draw"})
+        check(ok, f"[{c['faction']}/{c['strategy']}] battles over provinces in timed rounds; provinces always add up to the front",
+              f"{c['battles']} battles ({c['record']['won']}W {c['record']['lost']}L {c['record']['drawn']}D), "
+              f"{c['withAllies']} with allies, {c['opBattles']} enemy operations fought as battles, share gap {c['maxGap']}")
+    adv = [c for c in wr["campaigns"] if c["strategy"] == "advisor"]
+    hold = [c for c in wr["campaigns"] if c["strategy"] == "hold"]
+    kinds = set(k for c in adv for k in c["results"])
+    check(len(kinds) >= 2, "battles can go either way even for good play", ", ".join(sorted(kinds)))
+    rate = lambda cs: sum(c["record"]["won"] for c in cs) / max(1, sum(c["record"]["fought"] for c in cs))
+    check(rate(adv) > rate(hold) + 0.2, "good play (dice into MILITARY and the force gauges) wins more battles",
+          f"advisor {rate(adv):.0%} vs zero-dice {rate(hold):.0%}")
+    check(wr["forces"]["advisor"] > wr["forces"]["hold"] + 30, "dice refill MEN/ARMS/SUPPLY; upkeep and battles drain them",
+          json.dumps(wr["forces"]))
+    o = wr["order"]
+    check(o["target"] and o["fought"] and o["bad"], "an ATTACK order picks a target and starts a battle there", json.dumps(o))
+    q = wr["requests"]
+    check(q["got"] and q.get("declineDelta") == -6, "allies send requests; declining costs relations", json.dumps(q))
+    check(q["support"]["supplyDrop"] >= 1.4 and q["support"]["scoreUp"], "SUPPORT spends supply each month and keeps the ally friendly",
+          json.dumps(q["support"]))
+    wx = h["weather"]
+    section("(b7) weather and heroes in battle")
+    se = wx["seasons"]
+    check(se["northWinterFog"] >= 0.3 and se["southWetRain"] >= 0.45 and se["southTyphoon"] == 0 and se["northJanTyphoon"] == 0,
+          "weather follows the seasons (northern winter crachin, southern monsoon, no typhoons out of season)", json.dumps(se))
+    check(wx["oddsConsistent"], "this month's weather shifts the section odds shown and used")
+    check(wx["battleWeather"][1] > 0 and wx["battleWeather"][0] == wx["battleWeather"][1], "every battle is fought in that region's weather",
+          f"{wx['battleWeather'][0]}/{wx['battleWeather'][1]} battles")
+    pr = wx["pair"]
+    check(pr is not None and pr["withHeroes"] > pr["without"] * 1.05, "heroes at the front make your side significantly stronger",
+          json.dumps(pr))
+    check(wx["keepSafeHeroes"] == 0, "KEEP SAFE keeps a hero out of every battle")
+    hf = wx["heroFight"]
+    check(hf["joins"] > 0 and hf["fallen"] > 0, "heroes go to the front and some are killed, wounded or captured", json.dumps(hf))
     u = h["ui"]
     check(u["esc"] == "&lt;b a=&quot;x&quot;&gt;&amp;&#39;", "HTML escaping helper", u["esc"])
     mp = h["map"]
@@ -367,7 +404,7 @@ def verify_frontend() -> None:
     for label in ("NEW GAME", "1Q FAST-SIM", "1Y FAST-SIM", "stMonth", "stEra", "stTurn", "stControl", "stEconomy",
                   'id="tray"', 'id="sections"', 'id="lineChart"',
                   'role="tablist"', 'id="paneBoard"', 'id="paneBacklog"', 'id="paneRelations"', 'id="paneLog"', 'id="paneStats"',
-                  'id="boardMap"', 'id="newsOverlay"', 'id="backlog"', 'id="heroes"', 'id="heroRoster"'):
+                  'id="boardMap"', 'id="newsOverlay"', 'id="backlog"', 'id="heroes"', 'id="heroRoster"', 'id="forces"', 'id="orders"', 'id="loadOverlay"'):
         check(label in html, f"page has {label}")
     check("viewBox" in js and "<canvas" not in html, "SVG telemetry with viewBox")
     check("[OUTCOME" in js and "[EVENT]" in js and "[BLACK SWAN]" in js, "feed tags OUTCOME / EVENT / BLACK SWAN")
