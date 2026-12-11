@@ -26,8 +26,70 @@ repo and double-click `docs/index.html`. On a phone, use "Add to Home Screen" to
    Diplomacy & Maritime Security, Domestic Stability, and GDP Growth. Your final score and grade are given in
    **December 2025**.
 
-**[ 1Q / 1Y FAST-SIM ]** lets an advisor play 3 or 12 months for you. **[ NEW GAME ]** lets you pick a side, a
+**[ 1Q / 1Y FAST-SIM ]** lets an advisor play 3 or 12 months for you. **[ NEW GAME ]** lets you pick a faction, a
 seed (the same seed with the same moves replays the same game) and how many dice to roll each month.
+
+## Factions
+
+Every faction has its own flag (shown in the header), its own names in the dispatches, opening strengths and
+weaknesses, and section edges: some sections give it bigger gains when they succeed (Eras I–II).
+
+| Bloc | Faction | Tier | Difficulty | Notes |
+|---|---|---|---|---|
+| Revolutionary | Viet Minh → DRV | major | Standard | Gets more from Military successes |
+| Revolutionary | Southern resistance → NLF | minor | Hard | Nam Bo cadres, then the NLF (1960) and the PRG (1969); strong Covert |
+| Revolutionary | Lao Issara → Pathet Lao | minor | Very hard | Strong Logistics (the trail) |
+| Western-aligned | French Union | major | Standard | Strong Military; hands command to the State of Vietnam in April 1956 |
+| Western-aligned | State of Vietnam → RVN | major | Hard | Gets more from Economy and Diplomacy |
+| Western-aligned | Cao Dai army | minor | Very hard | Strong Covert; folded into the national army in February 1956 |
+| Western-aligned | Hoa Hao militia | minor | Very hard | Strong Military and Covert; absorbed in April 1956 |
+| Western-aligned | Kingdom of Laos | minor | Very hard | Strong Diplomacy |
+
+In Era III every faction governs a Vietnamese state, and the header flag changes to that state's flag.
+
+## Command plan: history, and how to leave it
+
+The **COMMAND PLAN** panel shows three things:
+
+* **Orders.** Your faction's own historical objectives arrive on their real dates. Examples: hold the Viet Bac
+  (1947), open the Truong Son trail (1959), the Dong Khoi uprising (1960), the Navarre Plan (1953), the Strategic
+  Hamlets (1962), hold Nam Tha (1962).
+  * Each objective has a goal and a deadline. Sections that serve an open objective get a ★ badge.
+  * Meeting the goal gives a reward; missing it gives a penalty.
+* **Decision points.** These are moments where history could have gone another way. Examples: Fontainebleau 1946,
+  the 1956 elections, France staying in 1956, the sects refusing integration, a neutral Laos in 1962, Kong Le's
+  coup, a neutral south in 1969.
+  * If you meet the requirements in that month, history leaves its rails.
+  * Each decision point has two buttons: **GO OFF-ROAD** (the default) and **FOLLOW HISTORY**, which keeps the
+    real outcome even when you could change it.
+* **Enemy intel.** The rival runs its own historical operations: Operation Lea, the De Lattre line, Rolling
+  Thunder, Tet, the Easter Offensive, the Ho Chi Minh Campaign and, after 1976, the Spratly and border crises.
+  * Intel arrives about 3 months ahead and names the section to defend. That section shows ⚠ in the op month.
+  * Commit dice there in that month to beat the operation off.
+  * Once the war has left the historical path, the enemy adapts: it retargets your weakest section, hits harder
+    and improvises new operations.
+
+## Relations: allies, enemies and patrons
+
+The **RELATIONS** panel lists every other active faction and four foreign patrons (Moscow, Beijing, Washington,
+Paris). Each one has a flag, a score from −100 to +100 and a status: ALLIED, FRIENDLY, NEUTRAL, HOSTILE or AT WAR.
+
+* **History moves them.** For example:
+  * the Hoa Hao turns on the Viet Minh after its founder is killed (1947);
+  * the Sect Crisis sets Saigon against the sects (1955);
+  * Beijing invades in 1979 and normalizes in 1991;
+  * Washington normalizes relations in 1995.
+* **You move them too.**
+  * DIPLOMACY dice send envoys. The **Envoys →** selector in the DIPLOMACY card is set to **AUTO** by default; AUTO
+    shores up a wavering ally, then a patron whose support is slipping, then an enemy faction you could win over.
+    You can also pick a target yourself.
+  * Successful ECONOMY dice pay your allied militias.
+* **What relations do:**
+  * Relations better than history make you stronger, and worse ones weaken you.
+  * Allied factions help you fight off enemy operations.
+  * Hostile factions raid your rear.
+* **Factions can switch sides.** A minor faction that drops below −20 **defects** to the enemy, and an enemy minor
+  faction you court above +20 is **won over**. If you leave relations alone, they follow history.
 
 Keyboard: keys `1`–`5` commit your picked-up (or highest free) die to a section, `Ctrl+Enter` ends the turn and
 `Esc` puts the die back down.
@@ -38,10 +100,11 @@ Keyboard: keys `1`–`5` commit your picked-up (or highest free) die to a sectio
 |---|---|
 | `docs/index.html` | The page (GitHub Pages serves the `docs/` folder) |
 | `docs/assets/js/01-templates.js` | 175 parameterized dispatch templates and the era lexicon |
-| `docs/assets/js/02-engine.js` | Game engine: calendar, dice and odds, theater dynamics, status machine, black swans, anchors, radar, score, saves |
-| `docs/assets/js/03-charts.js` | SVG campaign line chart and 11-axis Strategic Power Radar |
-| `docs/assets/js/04-cipher.js` | Optional CIPHER scrambling of the dispatch feed |
-| `docs/assets/js/05-app.js` | UI controller |
+| `docs/assets/js/02-factions.js` | Historical data: factions, their agendas and decision points, the rival's playbook |
+| `docs/assets/js/03-engine.js` | Game engine: calendar, dice and odds, theater dynamics, status machine, black swans, anchors, command plan, radar, score, saves |
+| `docs/assets/js/04-charts.js` | SVG campaign line chart, 11-axis Strategic Power Radar and faction flags |
+| `docs/assets/js/05-cipher.js` | Optional CIPHER scrambling of the dispatch feed |
+| `docs/assets/js/06-app.js` | UI controller |
 | `docs/assets/css/style.css` | Mobile-first styles (360 px phones up to desktop) |
 | `docs/manifest.json`, `docs/assets/icon-*.png` | Installable web-app metadata |
 | `scripts/verify_boardgame_sim.py` | Verification: repo, layout and Pages checks, plus a headless engine run |

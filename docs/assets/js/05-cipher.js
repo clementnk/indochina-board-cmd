@@ -1,4 +1,4 @@
-// INDOCHINA-2025 // BOARD_CMD — 04-cipher.js
+// INDOCHINA-2025 // BOARD_CMD — 05-cipher.js
 // Optional CIPHER mode for the dispatch feed (default OFF): length- and whitespace-preserving machine-code noise;
 // hover (desktop) or tap (touch) reveals an announcement; the real text stays in data-raw-text.
 (function (root) {

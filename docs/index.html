@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-title" content="BOARD_CMD">
   <link rel="manifest" href="./manifest.json">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png">
-  <link rel="stylesheet" href="./assets/css/style.css?v=3">
+  <link rel="stylesheet" href="./assets/css/style.css?v=7">
 </head>
 <body>
   <a class="skip" href="#tray">Skip to dice tray</a>
@@ -36,7 +36,10 @@
       <div class="stat"><dt>ECONOMY</dt><dd id="stEconomy">—</dd></div>
       <div class="stat"><dt>SCORE</dt><dd id="stScore">—</dd></div>
     </dl>
-    <p class="status-line" id="statusLine">Loading the board…</p>
+    <div class="status-row">
+      <span class="status-flag" id="statusFlag" aria-hidden="true"></span>
+      <p class="status-line" id="statusLine">Loading the board…</p>
+    </div>
   </header>
 
   <main class="board" id="board">
@@ -65,6 +68,20 @@
 
     <!-- ============================================================ monthly dispatch -->
     <section class="col col-feed" aria-labelledby="feedTitle">
+      <div class="panel plan-panel" aria-labelledby="planTitle">
+        <div class="panel-head">
+          <h2 class="panel-title" id="planTitle">COMMAND PLAN</h2>
+          <span class="panel-meta" id="planMeta">—</span>
+        </div>
+        <div class="plan" id="plan"></div>
+      </div>
+      <div class="panel rel-panel" aria-labelledby="relTitle">
+        <div class="panel-head">
+          <h2 class="panel-title" id="relTitle">RELATIONS</h2>
+          <span class="panel-meta" id="relMeta">—</span>
+        </div>
+        <div class="rel" id="rel"></div>
+      </div>
       <div class="panel">
         <div class="panel-head">
           <h2 class="panel-title" id="feedTitle">MONTHLY DISPATCH</h2>
@@ -133,10 +150,14 @@
   <div class="overlay" id="newOverlay" hidden>
     <form class="dialog" id="newForm" role="dialog" aria-modal="true" aria-labelledby="newTitle">
       <h2 class="panel-title" id="newTitle">NEW GAME</h2>
-      <fieldset class="field">
-        <legend>Command</legend>
-        <label class="radio"><input type="radio" name="side" value="north" checked> <span>Northern / Revolutionary bloc (Viet Minh → DRV)</span></label>
-        <label class="radio"><input type="radio" name="side" value="south"> <span>Southern / Western bloc (French Union → RVN)</span></label>
+      <p class="hint">Choose the faction you command. Minor factions are weaker and harder; some hand command over when they did historically.</p>
+      <fieldset class="field fac-group">
+        <legend>Northern / Revolutionary bloc</legend>
+        <div class="fac-list" id="facNorth"></div>
+      </fieldset>
+      <fieldset class="field fac-group">
+        <legend>Southern / Western-aligned bloc</legend>
+        <div class="fac-list" id="facSouth"></div>
       </fieldset>
       <label class="field">
         <span class="field-label">Seed (blank = random)</span>
@@ -158,10 +179,11 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <!-- Classic scripts, loaded in numeric order, sharing window.BC. Works on GitHub Pages and from file://. -->
-  <script src="./assets/js/01-templates.js?v=3"></script>
-  <script src="./assets/js/02-engine.js?v=3"></script>
-  <script src="./assets/js/03-charts.js?v=3"></script>
-  <script src="./assets/js/04-cipher.js?v=3"></script>
-  <script src="./assets/js/05-app.js?v=3"></script>
+  <script src="./assets/js/01-templates.js?v=7"></script>
+  <script src="./assets/js/02-factions.js?v=7"></script>
+  <script src="./assets/js/03-engine.js?v=7"></script>
+  <script src="./assets/js/04-charts.js?v=7"></script>
+  <script src="./assets/js/05-cipher.js?v=7"></script>
+  <script src="./assets/js/06-app.js?v=7"></script>
 </body>
 </html>

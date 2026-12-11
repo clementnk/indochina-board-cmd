@@ -59,7 +59,7 @@ def verify_lean() -> None:
     allowed = re.compile(r"^(AGENTS\.md|CLAUDE\.md|HANDOFF\.md|README\.md|\.gitignore|"
                          r"scripts/(verify_boardgame_sim\.py|engine_harness\.js)|"
                          r"docs/(\.nojekyll|index\.html|manifest\.json|assets/(icon-(180|512)\.png|css/style\.css|"
-                         r"js/0[1-5]-[a-z]+\.js)))$")
+                         r"js/0[1-9]-[a-z]+\.js)))$")
     extra = [r for r in rel if not allowed.match(r)]
     check(not extra, "only the static site, docs and the verifier are in the repo", ", ".join(extra) or "none")
     for gone in ("backend", "frontend", "requirements.txt", ".env.example", "start_board_cmd.ps1",
@@ -198,6 +198,77 @@ def verify_flow(h: dict) -> None:
     check(p["corruptRecovered"], "a corrupt save falls back to a fresh game")
     check(p["survived"] and bool(p["warning"]), "blocked storage keeps the game playable and warns", str(p["warning"]))
     check(p["archived"] >= 1, "NEW GAME archives the previous game's summary")
+    fx = h["factions"]
+    section("(b2) playable historical factions with flags")
+    check(fx["count"] >= 6 and fx["north"] >= 2 and fx["count"] - fx["north"] >= 2 and fx["minors"] >= 3,
+          "factions on both blocs, including minor factions", f"{fx['count']} factions, {fx['minors']} minor")
+    for run in fx["runs"]:
+        tag = f"[{run['key']}]"
+        ok = (run["finished"] and run["ym"] == "2025-12" and run["start"]["side"] == run["bloc"]
+              and run["start"]["key"] == run["key"] and run["svgOk"] and run["start"]["flag"] in fx["flagKeys"]
+              and all(f in fx["flagKeys"] for f in run["flags"]) and len(run["start"]["briefing"]) >= 2)
+        if run["handoff_to"]:
+            ok = ok and run["keysSeen"][:2] == [run["key"], run["handoff_to"]] and run["handoffYm"] is not None                 and run["origin"] == run["key"]
+        detail = (f"{run['final']['grade']} {run['final']['score']}, flags {'→'.join(run['flags'])}, "
+                  f"commands {'→'.join(run['keysSeen'])}, as '{run['start']['player']}'")
+        check(ok, f"{tag} plays 1945-09 → 2025-12 with its own flag, names and history", detail)
+    check(fx["badRejected"], "unknown faction rejected")
+    check(fx["legacyOk"], "a pre-faction save still loads (defaults to the bloc's major faction)")
+    check(fx["sideOnly"] == "french_union", "side-only NEW GAME still works", fx["sideOnly"])
+    pl = h["plan"]
+    section("(b3) command plan: faction agendas, off-road decision points, rival playbook")
+    d = pl["data"]
+    check(d["factionsWithAgenda"] == fx["count"] and d["factionsWithForks"] == fx["count"] and not d["bad"],
+          "every faction has its own dated agenda and decision points; data is well-formed",
+          f"{d['agendas']} objectives, {d['forks']} decision points, {d['ops']} rival ops; bad={d['bad']}")
+    for run in pl["byFaction"]:
+        rec = run["record"]
+        ok = (run["finished"] and run["months"] == 964 and run["minAnn"] >= 2 and run["maxAnn"] <= 4
+              and run["issued"] >= 2 and rec["met"] + rec["failed"] >= 2 and run["intel"] >= 3
+              and rec["repelled"] + rec["lost"] >= 3)
+        check(ok, f"[{run['key']}/{run['strategy']}/{run['seed']}] orders, intel and enemy ops over a full campaign",
+              f"orders {rec['met']}✓ {rec['failed']}✗, forks {rec['off']} off-road {rec['hist']} historical, "
+              f"ops {rec['repelled']} held {rec['lost']} lost, {run['intel']} intel dispatches, ann {run['minAnn']}–{run['maxAnn']}")
+    held = lambda strat: sum(r["record"]["repelled"] for r in pl["byFaction"] if r["strategy"] == strat)
+    lost = lambda strat: sum(r["record"]["lost"] for r in pl["byFaction"] if r["strategy"] == strat)
+    adv_rate = held("advisor") / max(1, held("advisor") + lost("advisor"))
+    hold_rate = held("hold") / max(1, held("hold") + lost("hold"))
+    check(adv_rate > hold_rate + 0.3, "committing dice to the counter section repels enemy operations",
+          f"advisor holds {adv_rate:.0%}, zero-dice holds {hold_rate:.0%}")
+    c = pl["contest"]
+    check(c["warned"] and c["sameAttack"] and c["allDefense"] > c["noneDefense"] and c["allStatus"] == "repelled",
+          "intel arrives before Operation Lea; dice in the counter section raise the defense", json.dumps(c))
+    fs, fh = pl["frenchStay"], pl["frenchHist"]
+    check(fs["shown"] and fs["fork"] == "off" and fs["faction"] == "french_union" and fs["flag"] == "fra",
+          "off-road: a strong French Union stays in 1956 instead of handing over", " | ".join(fs["text"]))
+    check(fh["fork"] == "hist" and fh["faction"] == "state_of_vietnam",
+          "stance FOLLOW HISTORY keeps history even when the off-road test is met", " | ".join(fh["text"]))
+    check(pl["elections"]["fork"] == "off" and pl["elections"]["structure"] == "unified_north",
+          "off-road: the 1956 elections are held and unify the country", json.dumps(pl["elections"]))
+    a = pl["adapt"]
+    check(a is not None and a["adapted"] and a["counter"] == "DIPLOMACY" and a["power"] == 5,
+          "off the historical path the rival adapts: retargets your weakest section and hits harder", json.dumps(a))
+    check(pl["stanceGuards"], "stance API rejects foreign decision points and bad values")
+    rl = h["relations"]
+    section("(b4) relations: allies, enemies, patrons, envoys, defections")
+    bad = [x["key"] for x in rl["start"] if x["rows"] < 6 or x["self"] or not x["flagsOk"] or not x["auto"] or not x["target"]]
+    check(not bad, "every faction opens with relations (other factions + patrons, each with a flag) and AUTO envoys",
+          ", ".join(f"{x['key']}:{x['rows']}" for x in rl["start"]) + (f" bad={bad}" if bad else ""))
+    ev = rl["event"]
+    check(ev["text"] and ev["after"] < ev["before"], "history shifts relations (1947: the Hoa Hao turns on the Viet Minh)",
+          json.dumps(ev))
+    check(rl["envoy"]["with"] > rl["envoy"]["without"] + 10, "a chosen envoy target improves faster than without envoys",
+          json.dumps(rl["envoy"]))
+    d = rl["defect"]
+    check(d["side"] == "rival" and d["text"] and d["view"], "an ally pushed below -20 defects to the enemy", json.dumps(d))
+    w = rl["won"]
+    check(w["side"] == "player" and w["text"] and w["offPath"], "an enemy faction above +20 is won over (and history is off-path)",
+          json.dumps(w))
+    check(rl["neglect"]["maxGap"] < 5, "with zero dice, relations follow history", json.dumps(rl["neglect"]))
+    e3 = rl["era3"]
+    check(e3["era"] == "III" and e3["kinds"] == ["patron"], "in Era III only the foreign patrons remain", json.dumps(e3))
+    check(rl["guards"], "envoy API rejects unknown targets and your own faction; AUTO restores")
+    check(rl["legacy"], "a save without relations or plan still loads and plays")
     u = h["ui"]
     check(u["esc"] == "&lt;b a=&quot;x&quot;&gt;&amp;&#39;", "HTML escaping helper", u["esc"])
     check(u["cipherLen"] and u["cipherSpaces"] and u["cipherDeterministic"],

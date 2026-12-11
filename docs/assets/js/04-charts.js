@@ -1,4 +1,4 @@
-// INDOCHINA-2025 // BOARD_CMD — 03-charts.js
+// INDOCHINA-2025 // BOARD_CMD — 04-charts.js
 // Responsive SVG telemetry: Campaign line chart (+ dice-intervention markers) and the 11-axis Strategic Power Radar.
 (function (root) {
   'use strict';
@@ -286,5 +286,64 @@
     }
   }
 
-  BC.charts = { esc, renderLegend, renderLineChart, renderRadar };
+  // ================================================================================================ faction flags
+  // Small inline SVG flags (3:2, viewBox 30×20). The Royal Lao emblem is a simplified silhouette.
+  function starPath(cx, cy, R) {
+    const rIn = R * 0.382;
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+      const rad = i % 2 ? rIn : R;
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      pts.push(`${(cx + rad * Math.cos(a)).toFixed(2)},${(cy + rad * Math.sin(a)).toFixed(2)}`);
+    }
+    return `M${pts.join('L')}Z`;
+  }
+  const STAR = starPath(15, 10.4, 6);
+  const FLAGS = {
+    drv: { title: 'Democratic Republic of Vietnam', body:
+      `<rect width="30" height="20" fill="#da251d"/><path d="${STAR}" fill="#ffde00"/>` },
+    nlf: { title: 'National Liberation Front', body:
+      `<rect width="30" height="10" fill="#da251d"/><rect y="10" width="30" height="10" fill="#1f6fc5"/><path d="${STAR}" fill="#ffde00"/>` },
+    lao: { title: 'Lao Issara / Pathet Lao', body:
+      '<rect width="30" height="20" fill="#ce1126"/><rect y="5" width="30" height="10" fill="#002868"/><circle cx="15" cy="10" r="4" fill="#fff"/>' },
+    fra: { title: 'French Union (France)', body:
+      '<rect width="10" height="20" fill="#0055a4"/><rect x="10" width="10" height="20" fill="#fff"/><rect x="20" width="10" height="20" fill="#ef4135"/>' },
+    sov: { title: 'State of Vietnam / Republic of Vietnam', body:
+      '<rect width="30" height="20" fill="#ffd700"/><g fill="#da251d"><rect y="6.67" width="30" height="1.33"/>'
+      + '<rect y="9.33" width="30" height="1.33"/><rect y="12" width="30" height="1.33"/></g>' },
+    caodai: { title: 'Cao Dai', body:
+      '<rect width="30" height="6.67" fill="#ffd200"/><rect y="6.67" width="30" height="6.67" fill="#1f5fbf"/>'
+      + '<rect y="13.33" width="30" height="6.67" fill="#d0202a"/>' },
+    hoahao: { title: 'Hoa Hao', body: '<rect width="30" height="20" fill="#8a4b2a"/>' },
+    // Foreign patrons (simplified: the USSR emblem is reduced to its star, the US canton has no stars).
+    prc: { title: "People's Republic of China", body:
+      `<rect width="30" height="20" fill="#de2910"/><g fill="#ffde00"><path d="${starPath(5, 5.2, 3)}"/>`
+      + `<path d="${starPath(10, 2, 1)}"/><path d="${starPath(12, 4, 1)}"/><path d="${starPath(12, 7, 1)}"/>`
+      + `<path d="${starPath(10, 9, 1)}"/></g>` },
+    ussr: { title: 'Soviet Union', body:
+      `<rect width="30" height="20" fill="#cc0000"/><path d="${starPath(5, 3.4, 1.6)}" fill="none" stroke="#ffd700" stroke-width="0.5"/>`
+      + '<path d="M3 9.5 L7 5.5 L8 6.5 L4 10.5Z" fill="#ffd700"/><path d="M4.2 6.2 A3.4 3.4 0 1 0 8.6 9.4 L7.6 9 A2.4 2.4 0 1 1 4.6 7Z" fill="#ffd700"/>' },
+    usa: { title: 'United States', body:
+      `<rect width="30" height="20" fill="#fff"/><g fill="#b22234">${[0, 2, 4, 6, 8, 10, 12].map((i) => `<rect y="${(i * 20 / 13).toFixed(2)}" width="30" height="${(20 / 13).toFixed(2)}"/>`).join('')}</g>`
+      + '<rect width="12" height="10.77" fill="#3c3b6e"/>' },
+    rlg: { title: 'Kingdom of Laos', body:
+      '<rect width="30" height="20" fill="#ce1126"/><g fill="#fff">'
+      + '<rect x="14.7" y="2.2" width="0.6" height="6"/><rect x="13.6" y="2.6" width="2.8" height="0.8"/>'
+      + '<rect x="13" y="3.8" width="4" height="0.8"/><rect x="12.4" y="5" width="5.2" height="0.8"/>'
+      + '<ellipse cx="16" cy="11.4" rx="4.6" ry="2.5"/><circle cx="10.6" cy="10.4" r="1.5"/>'
+      + '<circle cx="12.1" cy="9.6" r="1.5"/><circle cx="13.6" cy="9.4" r="1.4"/>'
+      + '<rect x="9.4" y="10.8" width="0.8" height="3.4"/><rect x="12.3" y="12.6" width="1.2" height="2.4"/>'
+      + '<rect x="14.6" y="12.8" width="1.2" height="2.2"/><rect x="17" y="12.8" width="1.2" height="2.2"/>'
+      + '<rect x="19.2" y="12.4" width="1.2" height="2.6"/><rect x="9" y="15" width="12.5" height="1"/>'
+      + '<rect x="10" y="16" width="10.5" height="1.2"/></g>' },
+  };
+
+  /** Inline SVG flag for a faction flag key ('drv', 'nlf', 'lao', 'fra', 'sov', 'caodai', 'hoahao', 'rlg'). */
+  function flagSvg(key, { cls = 'flag', label = true } = {}) {
+    const f = FLAGS[key] || FLAGS.drv;
+    const a11y = label ? `role="img" aria-label="${esc(`Flag: ${f.title}`)}"` : 'aria-hidden="true"';
+    return `<svg class="${esc(cls)}" viewBox="0 0 30 20" preserveAspectRatio="none" ${a11y}><title>${esc(f.title)}</title>${f.body}</svg>`;
+  }
+
+  BC.charts = { esc, renderLegend, renderLineChart, renderRadar, flagSvg, FLAG_KEYS: Object.keys(FLAGS) };
 })(typeof window !== 'undefined' ? window : globalThis);

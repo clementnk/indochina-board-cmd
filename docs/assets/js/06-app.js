@@ -1,11 +1,11 @@
-// INDOCHINA-2025 // BOARD_CMD — 05-app.js
+// INDOCHINA-2025 // BOARD_CMD — 06-app.js
 // UI controller: dice tray & section allocator, END TURN, fast-sim, dispatch feed, telemetry, new-game dialog.
 // Runs entirely in the browser against BC.engine.Game (saved to localStorage); no server, no network.
 (function (root) {
   'use strict';
   const BC = root.BC;
   const { Game } = BC.engine;
-  const { esc, renderLegend, renderLineChart, renderRadar } = BC.charts;
+  const { esc, renderLegend, renderLineChart, renderRadar, flagSvg } = BC.charts;
   const { applyCipher, loadCipherPref, saveCipherPref } = BC.cipher;
 
   const $ = (id) => document.getElementById(id);
@@ -70,10 +70,13 @@
     const line = st.line ? ` · ${st.line}th parallel` : '';
     const fin = v.game.finished && v.game.final
       ? ` · <b>CAMPAIGN COMPLETE — score ${esc(fmt(v.game.final.score))} (${esc(v.game.final.grade)})</b>` : '';
+    const fx = v.faction;
+    const origin = fx.origin !== fx.key ? ` (from ${fx.origin_name})` : '';
     $('statusLine').innerHTML = `<b>${esc(st.label)}</b> · ${esc(st.structure_label)}${esc(line)}`
-      + ` · You: ${esc(v.factions.player)} vs ${esc(v.factions.rival)}${fin}`;
+      + ` · You: ${esc(v.factions.player)} [${esc(fx.name)}${esc(origin)}] vs ${esc(v.factions.rival)}${fin}`;
+    $('statusFlag').innerHTML = flagSvg(fx.flag, { cls: 'flag flag-hdr' });
     const saved = v.game.persistent ? 'saved in this browser' : 'not saved (storage blocked)';
-    $('footGame').textContent = `game #${v.game.id} · seed ${v.game.seed} · ${v.game.side} · ${v.game.dice_count}d6 · ${saved}`;
+    $('footGame').textContent = `game #${v.game.id} · seed ${v.game.seed} · ${fx.origin_name} · ${v.game.dice_count}d6 · ${saved}`;
     document.title = `${c.ym} · ${c.label} — BOARD_CMD`;
     if (v.game.save_warning) toast(v.game.save_warning, true);
   }
@@ -114,13 +117,16 @@
       const syn = sec.synergy ? `<span class="sec-syn">+${sec.synergy}% synergy${sec.capped ? ' · capped' : ''}</span>` : '';
       const aria = `${sec.label}: ${sec.title}. Base ${sec.base}%, now ${sec.boosted}%. `
         + (S.selected ? 'Commit picked-up die here.' : 'Commit your highest free die here.');
-      return `<div class="sec${mine.length ? ' has-dice' : ''}${S.selected ? ' armed' : ''}" data-sec="${esc(sec.key)}">`
+      const badges = sectionBadges(sec.key);
+      return `<div class="sec${mine.length ? ' has-dice' : ''}${S.selected ? ' armed' : ''}${badges.threat ? ' threat' : ''}" data-sec="${esc(sec.key)}">`
         + `<button type="button" class="sec-hit" data-sec="${esc(sec.key)}" aria-label="${esc(aria)}">`
         + `<span class="sec-icon" aria-hidden="true">${esc(sec.icon)}</span>`
         + `<span><span class="sec-name">${esc(sec.label)}</span><span class="sec-sub">${esc(sec.title)}</span></span>`
         + `<span class="sec-odds">Base ${sec.base}% →<b class="${up ? 'up' : ''}">${sec.boosted}%</b></span>`
         + '</button>'
         + `<div class="sec-bar" aria-hidden="true"><i class="boost" style="width:${sec.boosted}%"></i><i style="width:${sec.base}%"></i></div>`
+        + (badges.html ? `<div class="sec-badges">${badges.html}</div>` : '')
+        + (sec.key === 'DIPLOMACY' ? envoyPicker() : '')
         + `<div class="sec-dice">${mine.map((d) => dieButton(d, { mini: true, inSection: true })).join('')}${syn}</div>`
         + '</div>';
     }).join('');
@@ -145,6 +151,118 @@
     renderTray();
     renderSections();
     renderEndbar();
+    renderPlan();
+    renderRelations();
+  }
+
+  // ---------------------------------------------------------------------------------------------- relations
+  /** Envoy target picker shown inside the DIPLOMACY card: AUTO (default) or one faction / patron. */
+  function envoyPicker() {
+    const rel = S.view.relations;
+    if (!rel.rows.length) return '';
+    const autoName = rel.auto && rel.target_name ? ` (now: ${rel.target_name})` : '';
+    const opts = [`<option value="auto"${rel.auto ? ' selected' : ''}>AUTO${esc(autoName)}</option>`]
+      .concat(rel.rows.map((x) => `<option value="${esc(x.key)}"${!rel.auto && rel.envoy === x.key ? ' selected' : ''}>`
+        + `${esc(x.name)} · ${esc(x.status)} ${x.score > 0 ? '+' : ''}${fmt(x.score, 0)}</option>`));
+    return '<label class="sec-envoy"><span>Envoys →</span>'
+      + `<select class="input envoy-sel" aria-label="Envoy target for DIPLOMACY dice">${opts.join('')}</select></label>`;
+  }
+
+  function relBar(score) {
+    const v = Math.max(-100, Math.min(100, score));
+    const left = v >= 0 ? 50 : 50 + v / 2;
+    return `<span class="rel-bar" aria-hidden="true"><i class="${v >= 0 ? 'pos' : 'neg'}" style="left:${left}%;width:${Math.abs(v) / 2}%"></i></span>`;
+  }
+
+  function renderRelations() {
+    const rel = S.view.relations;
+    const last = rel.last ? ` · last envoys ${rel.last.delta > 0 ? '+' : ''}${fmt(rel.last.delta)}` : '';
+    $('relMeta').textContent = rel.target_name ? `envoys → ${rel.auto ? 'AUTO: ' : ''}${rel.target_name}${last}` : '—';
+    if (!rel.rows.length) {
+      $('rel').innerHTML = '<p class="hint">No other factions or patrons are active right now.</p>';
+      return;
+    }
+    const tag = (x) => [
+      x.envoy ? '<span class="chip chip-orders">ENVOYS</span>' : '',
+      x.switched ? `<span class="chip chip-adapt">${x.natural === 'player' ? 'DEFECTED' : 'WON OVER'}</span>` : '',
+      x.at_risk ? '<span class="chip chip-threat">AT RISK</span>' : '',
+      x.winnable ? '<span class="chip chip-intel">WINNABLE</span>' : '',
+    ].join('');
+    const row = (x) => `<div class="rel-row side-${esc(x.side)}">`
+      + `${flagSvg(x.flag, { cls: 'flag flag-rel', label: false })}`
+      + `<span class="rel-name">${esc(x.name)}<span class="rel-kind">${x.kind === 'patron' ? 'patron' : x.minor ? 'minor faction' : 'major faction'}</span></span>`
+      + `<span class="rel-status st-${esc(x.status.replace(' ', '-').toLowerCase())}">${esc(x.status)}</span>`
+      + `${relBar(x.score)}<span class="rel-score">${x.score > 0 ? '+' : ''}${fmt(x.score, 0)}</span>`
+      + `<span class="rel-tags">${tag(x)}</span></div>`;
+    const mine = rel.rows.filter((x) => x.side === 'player');
+    const theirs = rel.rows.filter((x) => x.side !== 'player');
+    const group = (t, list) => (list.length ? `<h3 class="plan-head">${t}</h3>${list.map(row).join('')}` : '');
+    $('rel').innerHTML = group('YOUR SIDE', mine) + group('ENEMY SIDE', theirs)
+      + '<p class="plan-recent">DIPLOMACY dice send envoys (pick the target in the DIPLOMACY card). Successful ECONOMY dice pay allied militias. '
+      + 'Scores drift back toward history; a minor faction below −20 defects, and an enemy one above +20 joins you.</p>';
+  }
+
+  function envoyChanged(target) {
+    const v = act(() => S.game.setEnvoy(target));
+    if (v) applyView(v, { full: false });
+  }
+
+  // ---------------------------------------------------------------------------------------------- command plan
+  /** Badges on a section: an enemy operation to counter (this month or soon), and open objectives it serves. */
+  function sectionBadges(key) {
+    const plan = S.view.plan;
+    const out = [];
+    let threat = false;
+    for (const op of plan.intel) {
+      if (op.counter !== key) continue;
+      if (op.months === 0) {
+        threat = true;
+        out.push(`<span class="chip chip-threat">⚠ ${esc(op.name)}: THIS MONTH</span>`);
+      } else out.push(`<span class="chip chip-intel">${esc(op.name)} in ${op.months} mo</span>`);
+    }
+    for (const ob of plan.objectives) {
+      if (ob.goals.some((g) => g.section === key && !g.met)) out.push(`<span class="chip chip-orders">★ ${esc(ob.title)}</span>`);
+    }
+    return { html: out.join(''), threat };
+  }
+
+  function goalRow(g) {
+    return `<li class="goal${g.met ? ' met' : ''}"><span>${esc(g.label)} ${esc(g.op)} ${esc(g.target)}</span>`
+      + `<span class="goal-now">now ${fmt(g.now)}${g.met ? ' ✓' : ''}</span></li>`;
+  }
+
+  function renderPlan() {
+    const p = S.view.plan;
+    const rec = p.record;
+    $('planMeta').textContent = `orders ${rec.met}✓ ${rec.failed}✗ · ops ${rec.repelled} held ${rec.lost} lost · ${rec.off} off-road`
+      + (p.off_path ? ' · OFF THE HISTORICAL PATH' : '');
+    const when = (m, ym) => (m <= 0 ? 'THIS MONTH' : `in ${m} mo (${ym})`);
+    const intel = p.intel.map((op) => `<div class="plan-item${op.months === 0 ? ' urgent' : ''}">`
+      + `<div class="plan-line"><b>${esc(op.name)}</b><span class="plan-when">${esc(when(op.months, op.ym))}</span></div>`
+      + `<p class="plan-text">${esc(op.plan)}</p>`
+      + `<p class="plan-hint">Counter: commit dice to <b>${esc(op.counter_label)}</b> that month.`
+      + `${op.adapted ? ' <span class="chip chip-adapt">ADAPTED</span>' : ''}${op.improvised ? ' <span class="chip chip-adapt">IMPROVISED</span>' : ''}</p></div>`).join('');
+    const orders = p.objectives.map((ob) => '<div class="plan-item">'
+      + `<div class="plan-line"><b>${esc(ob.title)}</b><span class="plan-when">due ${esc(ob.due)} · ${ob.months_left} mo</span></div>`
+      + `<p class="plan-text">${esc(ob.brief)}</p><ul class="goals">${ob.goals.map(goalRow).join('')}</ul></div>`).join('');
+    const forks = p.forks.map((f) => '<div class="plan-item fork">'
+      + `<div class="plan-line"><b>${esc(f.title)}</b><span class="plan-when">${esc(when(f.months, f.ym))}</span></div>`
+      + `<ul class="goals">${f.tests.map(goalRow).join('')}</ul>`
+      + `<p class="plan-hint">${f.able ? 'Requirements met now: you can go off-road.' : 'Not met yet: history repeats unless you get there.'}</p>`
+      + '<div class="stance" role="group" aria-label="How to play this decision point">'
+      + `<button type="button" class="btn btn-small stance-btn" data-fork="${esc(f.key)}" data-stance="off" aria-pressed="${f.stance === 'off'}" title="${esc(f.off_text || '')}">GO OFF-ROAD: ${esc(f.off)}</button>`
+      + `<button type="button" class="btn btn-small stance-btn" data-fork="${esc(f.key)}" data-stance="hist" aria-pressed="${f.stance === 'hist'}" title="${esc(f.hist_text || '')}">FOLLOW HISTORY: ${esc(f.hist)}</button>`
+      + '</div></div>').join('');
+    const recent = p.recent.length
+      ? `<p class="plan-recent">Recent enemy ops: ${p.recent.map((x) => `${esc(x.name)} (${esc(x.ym)}) ${x.held ? 'held ✓' : 'lost ✗'}`).join(' · ')}</p>` : '';
+    const block = (title, body) => (body ? `<div class="plan-block"><h3 class="plan-head">${title}</h3>${body}</div>` : '');
+    const html = block('ENEMY INTEL', intel) + block('ORDERS', orders) + block('DECISION POINTS', forks);
+    $('plan').innerHTML = (html || '<p class="hint">No orders, decision points or enemy intel right now. Intel arrives about 3 months before an enemy operation.</p>') + recent;
+  }
+
+  function stanceTapped(fork, stance) {
+    const v = act(() => S.game.setStance(fork, stance));
+    if (v) applyView(v, { full: false });
   }
 
   // ---------------------------------------------------------------------------------------------- results & feed
@@ -172,6 +290,7 @@
     }
     if (item.kind === 'BLACK SWAN') return '<span class="tag swan">[BLACK SWAN]</span>';
     if (item.kind === 'BRIEFING') return '<span class="tag brief">[BRIEFING]</span>';
+    if (item.kind === 'INTEL') return '<span class="tag intel">[INTEL]</span>';
     return '<span class="tag event">[EVENT]</span>';
   }
 
@@ -347,12 +466,27 @@
   }
 
   // ---------------------------------------------------------------------------------------------- new game dialog
+  function renderFactionPicker() {
+    const list = BC.engine.factionList();
+    const card = (f) => {
+      const hand = f.handoff_to ? ` · hands over to ${BC.engine.FACTIONS[f.handoff_to].name}` : '';
+      return `<label class="radio fac"><input type="radio" name="faction" value="${esc(f.key)}">`
+        + `${flagSvg(f.flag, { cls: 'flag flag-pick', label: false })}`
+        + `<span class="fac-text"><span class="fac-name">${esc(f.name)}</span>`
+        + `<span class="fac-meta"><b class="tier-${esc(f.tier)}">${esc(f.tier.toUpperCase())}</b> · ${esc(f.difficulty)} · ${esc(f.years)}${esc(hand)}</span>`
+        + `<span class="fac-blurb">${esc(f.blurb)}</span></span></label>`;
+    };
+    $('facNorth').innerHTML = list.filter((f) => f.bloc === 'north').map(card).join('');
+    $('facSouth').innerHTML = list.filter((f) => f.bloc === 'south').map(card).join('');
+  }
+
   function openNew() {
     $('newOverlay').hidden = false;
-    const side = S.view ? S.view.game.side : 'north';
-    for (const radio of $('newForm').querySelectorAll('input[name="side"]')) radio.checked = radio.value === side;
+    const fac = S.view ? S.view.game.faction : 'viet_minh';
+    for (const radio of $('newForm').querySelectorAll('input[name="faction"]')) radio.checked = radio.value === fac;
+    if (!$('newForm').querySelector('input[name="faction"]:checked')) $('newForm').querySelector('input[name="faction"]').checked = true;
     $('newForm').querySelector('select[name="dice"]').value = String(S.view ? S.view.game.dice_count : 5);
-    $('newForm').querySelector('input[name="side"]:checked')?.focus();
+    $('newForm').querySelector('input[name="faction"]:checked')?.focus();
   }
 
   function closeNew() {
@@ -364,13 +498,13 @@
     ev.preventDefault();
     const fd = new FormData($('newForm'));
     const seed = String(fd.get('seed') || '').trim();
-    const opts = { side: fd.get('side') || 'north', dice: Number(fd.get('dice') || 5), seed: seed ? Number(seed) : null };
+    const opts = { faction: fd.get('faction') || 'viet_minh', dice: Number(fd.get('dice') || 5), seed: seed ? Number(seed) : null };
     const v = act(() => S.game.newGame(opts));
     if (!v) return;
     S.selected = null;
     applyView(v);
     closeNew();
-    toast(`New game · seed ${v.game.seed} · ${v.factions.player}`);
+    toast(`New game · seed ${v.game.seed} · ${v.faction.name}`);
   }
 
   // ---------------------------------------------------------------------------------------------- wiring
@@ -378,6 +512,9 @@
     $('tray').addEventListener('click', (ev) => {
       const b = ev.target.closest('.die');
       if (b) dieTapped(b.dataset.die, false);
+    });
+    $('sections').addEventListener('change', (ev) => {
+      if (ev.target.classList.contains('envoy-sel')) envoyChanged(ev.target.value);
     });
     $('sections').addEventListener('click', (ev) => {
       const die = ev.target.closest('.die');
@@ -387,6 +524,10 @@
       }
       const hit = ev.target.closest('.sec-hit');
       if (hit) sectionTapped(hit.dataset.sec);
+    });
+    $('plan').addEventListener('click', (ev) => {
+      const b = ev.target.closest('.stance-btn');
+      if (b) stanceTapped(b.dataset.fork, b.dataset.stance);
     });
     $('btnEnd').addEventListener('click', endTurn);
     $('btnSimQ').addEventListener('click', () => fastSim(3));
@@ -448,6 +589,7 @@
   }
 
   function boot() {
+    renderFactionPicker();
     bind();
     renderCipherButton();
     try {

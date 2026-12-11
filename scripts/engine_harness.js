@@ -1,4 +1,4 @@
-// Headless check of the browser game engine (docs/assets/js/01-templates.js + 02-engine.js) under Node.
+// Headless check of the browser game engine (docs/assets/js/01-templates.js … 05-cipher.js) under Node.
 // Called by scripts/verify_boardgame_sim.py; prints one JSON object with measurements to stdout.
 // No DOM, no network, no browser: the engine is plain JavaScript and runs with an in-memory storage adapter.
 'use strict';
@@ -6,9 +6,10 @@
 const path = require('path');
 const DOCS = path.resolve(__dirname, '..', 'docs', 'assets', 'js');
 require(path.join(DOCS, '01-templates.js'));
-require(path.join(DOCS, '02-engine.js'));
-require(path.join(DOCS, '03-charts.js'));
-require(path.join(DOCS, '04-cipher.js'));
+require(path.join(DOCS, '02-factions.js'));
+require(path.join(DOCS, '03-engine.js'));
+require(path.join(DOCS, '04-charts.js'));
+require(path.join(DOCS, '05-cipher.js'));
 
 const { templates: TB, engine: E, charts, cipher } = globalThis.BC;
 const out = {};
@@ -125,6 +126,261 @@ for (const side of ['north', 'south']) {
       });
     }
   }
+}
+
+// ------------------------------------------------------------------------------------------------ factions
+{
+  const list = E.factionList();
+  const runs = [];
+  for (const f of list) {
+    const g = new E.Game(E.memoryStorage());
+    let v = g.newGame({ seed: 1954, faction: f.key });
+    // FOLLOW HISTORY on every decision point: these runs check the historical path (handoffs included).
+    for (const fk of E.FORKS[f.key] || []) v = g.setStance(fk.key, 'hist');
+    const start = { side: v.game.side, player: v.factions.player, flag: v.faction.flag, key: v.faction.key,
+      briefing: v.feed.filter((a) => a.kind === 'BRIEFING').map((a) => a.text) };
+    const flagsSeen = new Set([v.faction.flag]);
+    const keysSeen = [v.faction.key];
+    let handoffText = null;
+    const players = new Set([v.factions.player]);
+    while (!g.save.state.finished) {
+      const r = g.fastSim(12, 'advisor');
+      v = r.game;
+      flagsSeen.add(v.faction.flag);
+      players.add(v.factions.player);
+      if (keysSeen[keysSeen.length - 1] !== v.faction.key) keysSeen.push(v.faction.key);
+    }
+    handoffText = g.save.ann.find((a) => /command passes to/.test(a.text) && /1956/.test(a.text)) || null;
+    runs.push({ key: f.key, bloc: f.bloc, tier: f.tier, handoff_to: f.handoff_to, start, keysSeen, flags: [...flagsSeen],
+      finished: v.game.finished, ym: v.clock.ym, final: v.game.final, origin: v.faction.origin,
+      handoffYm: handoffText ? handoffText.ym : null, players: [...players].slice(0, 6),
+      svg: charts.flagSvg(f.flag), svgOk: /^<svg[^>]*viewBox="0 0 30 20"/.test(charts.flagSvg(f.flag)) });
+  }
+  let badRejected = false;
+  try { new E.Game(E.memoryStorage()).newGame({ faction: 'nope' }); } catch (e) { badRejected = e instanceof E.GameError; }
+  // A save written before factions existed (no faction field) still loads and plays as the bloc's default faction.
+  const legacy = E.memoryStorage();
+  const g0 = new E.Game(legacy);
+  g0.newGame({ seed: 7, side: 'south' });
+  delete g0.save.state.faction;
+  delete g0.save.state.faction_origin;
+  g0.persist();
+  const g1 = new E.Game(legacy);
+  let legacyOk = false;
+  try { g1.endTurn(); legacyOk = g1.view().faction.key === 'french_union'; } catch (e) { legacyOk = false; }
+  // Side-only newGame keeps working (defaults to the major faction of that bloc).
+  const sideOnly = new E.Game(E.memoryStorage()).newGame({ seed: 3, side: 'south' }).faction.key;
+  out.factions = { count: list.length, north: list.filter((f) => f.bloc === 'north').length,
+    minors: list.filter((f) => f.tier === 'minor').length, flagKeys: charts.FLAG_KEYS, runs, badRejected, legacyOk, sideOnly };
+}
+
+// ------------------------------------------------------------------------------------------------ command plan layer
+{
+  const P = {};
+  // Agendas, forks and rival ops across every faction (advisor vs zero-dice play, 2 seeds).
+  P.byFaction = [];
+  for (const f of E.factionList()) {
+    for (const strategy of ['advisor', 'hold']) {
+      for (const seed of [8, 1975]) {
+        const g = new E.Game(E.memoryStorage());
+        g.newGame({ seed, faction: f.key });
+        while (!g.save.state.finished) g.fastSim(120, strategy);
+        const perTurn = {};
+        for (const a of g.save.ann) if (a.turn >= 0) perTurn[a.turn] = (perTurn[a.turn] || 0) + 1;
+        const counts = Object.values(perTurn);
+        const pl = g.save.state.plan;
+        P.byFaction.push({ key: f.key, strategy, seed, record: pl.record, issued: Object.keys(pl.agenda).length,
+          intel: g.save.ann.filter((a) => a.kind === 'INTEL').length, minAnn: Math.min(...counts), maxAnn: Math.max(...counts),
+          months: counts.length, finished: g.save.state.finished });
+      }
+    }
+  }
+
+  // Helper: play zero-dice months until just before a given month.
+  const playTo = (g, y, m) => { while (g.save.state.turn < E.turnOf(y, m)) g.fastSim(1, 'hold'); };
+
+  // Off-road: a strong French Union stays in Indochina in 1956 instead of handing over.
+  const offRoad = (stance) => {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 12, faction: 'french_union' });
+    playTo(g, 1956, 2);
+    const s = g.save.state;
+    if (stance) g.setStance('fu_stay', stance);
+    const pv = g.view().plan.forks.find((f) => f.key === 'fu_stay');
+    s.era = 'II'; s.north_share = 30; s.m.diplomacy = 80;
+    playTo(g, 1956, 6);
+    return { shown: Boolean(pv), fork: s.plan.forks.fu_stay, faction: s.faction, flag: g.view().faction.flag,
+      text: g.save.ann.filter((a) => /OFF-ROAD|HISTORY HOLDS|command passes/.test(a.text)).map((a) => a.text.slice(0, 90)) };
+  };
+  P.frenchStay = offRoad(null);
+  P.frenchHist = offRoad('hist');
+
+  // Off-road: the 1956 elections are held and the north wins.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 21, faction: 'viet_minh' });
+    playTo(g, 1956, 6);
+    const s = g.save.state;
+    s.structure = 'partition'; s.line = 17; s.north_share = 60; s.m.diplomacy = 80;
+    playTo(g, 1956, 8);
+    P.elections = { fork: s.plan.forks.vm_elections, structure: s.structure };
+  }
+
+  // The rival adapts when off the historical path: it retargets the weakest section and attacks harder.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 33, faction: 'viet_minh' });
+    playTo(g, 1964, 12);
+    const s = g.save.state;
+    s.structure = 'partition'; s.line = 13; s.flags.us_intervention = true; s.status = 'superpower_escalation';
+    s.m.diplomacy = 5; // make DIPLOMACY the clear weakest front
+    delete s.plan.ops.rolling_thunder;
+    g.fastSim(1, 'hold');
+    const st = s.plan.ops.rolling_thunder;
+    P.adapt = st ? { adapted: st.adapted, counter: st.counter, power: st.power } : null;
+  }
+
+  // Committing dice to the counter section beats the same op with no dice (same seed, same month).
+  {
+    const run = (dice) => {
+      const g = new E.Game(E.memoryStorage());
+      g.newGame({ seed: 44, faction: 'viet_minh' });
+      playTo(g, 1947, 10);
+      const op = g.save.state.plan.ops.lea;
+      const alloc = {};
+      if (dice) for (const d of g.save.dice) alloc[d.die_id] = op ? op.counter : 'MILITARY';
+      g.endTurn(alloc);
+      return g.save.state.plan.ops.lea || null;
+    };
+    const none = run(false), all = run(true);
+    P.contest = { warned: Boolean(none), noneDefense: none && none.defense, allDefense: all && all.defense,
+      sameAttack: Boolean(none && all && none.attack === all.attack), allStatus: all && all.status };
+  }
+
+  // Stance API guards.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 2, faction: 'nlf' });
+    let bad = false, badStance = false;
+    try { g.setStance('fu_stay', 'off'); } catch (e) { bad = e instanceof E.GameError; }
+    try { g.setStance('nlf_no_regroup', 'maybe'); } catch (e) { badStance = e instanceof E.GameError; }
+    P.stanceGuards = bad && badStance;
+  }
+
+  // Data integrity: every agenda/fork/op names real sections, stats and months inside the campaign.
+  const stats = new Set(['control', 'north_share', 'logistics', 'diplomacy', 'economy', 'exhaustion', 'volatility', 'covert',
+    'rival_strength', 'gdp', 'trade', 'maritime', 'stability', 'tech']);
+  const inRange = (ym) => E.turnOf(ym[0], ym[1]) >= 0 && E.turnOf(ym[0], ym[1]) <= E.LAST_TURN;
+  const bad = [];
+  for (const [fk, list] of Object.entries(E.AGENDAS)) for (const a of list) {
+    if (!E.FACTIONS[fk] || !inRange(a.ym) || !a.goal.every((c) => stats.has(c.stat))) bad.push(a.key);
+  }
+  for (const [fk, list] of Object.entries(E.FORKS)) for (const f of list) {
+    if (!E.FACTIONS[fk] || !inRange(f.ym) || !f.test.every((c) => stats.has(c.stat))) bad.push(f.key);
+  }
+  for (const o of E.RIVAL_OPS) if (!inRange(o.ym) || !E.SECTIONS.includes(o.counter)) bad.push(o.key);
+  P.data = { agendas: Object.values(E.AGENDAS).flat().length, forks: Object.values(E.FORKS).flat().length,
+    ops: E.RIVAL_OPS.length, factionsWithAgenda: Object.keys(E.AGENDAS).length,
+    factionsWithForks: Object.keys(E.FORKS).length, bad };
+  out.plan = P;
+}
+
+// ------------------------------------------------------------------------------------------------ relations
+{
+  const R = {};
+  const playTo = (g, y, m, strategy = 'hold') => { while (g.save.state.turn < E.turnOf(y, m)) g.fastSim(1, strategy); };
+  const diploAll = (g) => Object.fromEntries(g.save.dice.map((d) => [d.die_id, 'DIPLOMACY']));
+
+  // Every faction opens with relations toward the other active factions and patrons, with a flag each.
+  R.start = E.factionList().map((f) => {
+    const v = new E.Game(E.memoryStorage()).newGame({ seed: 6, faction: f.key });
+    return { key: f.key, rows: v.relations.rows.length, self: v.relations.rows.some((x) => x.key === f.key),
+      flagsOk: v.relations.rows.every((x) => charts.FLAG_KEYS.includes(x.flag)), auto: v.relations.auto,
+      target: v.relations.target };
+  });
+
+  // History moves relations: the Hoa Hao founder's death (1947-04) turns the sect against the Viet Minh.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 7, faction: 'viet_minh' });
+    playTo(g, 1947, 4);
+    const before = g.save.state.rel.actors.hoa_hao.hist;
+    g.fastSim(1, 'hold');
+    R.event = { before, after: g.save.state.rel.actors.hoa_hao.hist,
+      text: g.save.ann.some((a) => a.turn === E.turnOf(1947, 4) && /Hoa Hao founder/.test(a.text)) };
+  }
+
+  // A manual envoy target gains more than the same months without envoys (same seed, same dice values).
+  {
+    const run = (envoys) => {
+      const g = new E.Game(E.memoryStorage());
+      g.newGame({ seed: 10, faction: 'french_union' });
+      if (envoys) g.setEnvoy('pathet_lao');
+      for (let i = 0; i < 12; i++) g.endTurn(envoys ? diploAll(g) : {});
+      return g.save.state.rel.actors.pathet_lao.score;
+    };
+    R.envoy = { without: run(false), with: run(true) };
+  }
+
+  // Defection: an ally pushed below -20 goes over to the enemy; won over: an enemy faction above +20 joins you.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 11, faction: 'state_of_vietnam' });
+    playTo(g, 1950, 1);
+    const ca = g.save.state.rel.actors.cao_dai;
+    ca.score = -40; ca.hist = -40;
+    const strBefore = g.save.state.rival.strength;
+    g.fastSim(1, 'hold');
+    R.defect = { side: ca.side, text: g.save.ann.some((a) => /DEFECTION: The Cao Dai/.test(a.text)),
+      view: g.view().relations.rows.find((x) => x.key === 'cao_dai').switched, rivalUp: g.save.state.rival.strength > strBefore - 1 };
+    const g2 = new E.Game(E.memoryStorage());
+    g2.newGame({ seed: 12, faction: 'viet_minh' });
+    playTo(g2, 1950, 1);
+    const hh = g2.save.state.rel.actors.hoa_hao;
+    hh.score = 40; hh.hist = 40;
+    g2.fastSim(1, 'hold');
+    R.won = { side: hh.side, text: g2.save.ann.some((a) => /WON OVER: The Hoa Hao/.test(a.text)), offPath: g2.view().plan.off_path };
+  }
+
+  // Neglect follows history: with zero dice, scores stay close to their historical values.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 13, faction: 'viet_minh' });
+    playTo(g, 1960, 1);
+    const gaps = Object.values(g.save.state.rel.actors).filter((e) => e.active).map((e) => Math.abs(e.score - e.hist));
+    R.neglect = { maxGap: Math.max(...gaps) };
+  }
+
+  // Era III: only the patrons remain, re-based for the governing bloc.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 14, faction: 'viet_minh' });
+    playTo(g, 1977, 1, 'advisor');
+    const rows = g.view().relations.rows;
+    R.era3 = { era: g.save.state.era, kinds: [...new Set(rows.map((x) => x.kind))], keys: rows.map((x) => x.key).sort() };
+  }
+
+  // Guards and old saves.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 15, faction: 'cao_dai' });
+    let bad = false, self = false;
+    try { g.setEnvoy('nobody'); } catch (e) { bad = e instanceof E.GameError; }
+    try { g.setEnvoy('cao_dai'); } catch (e) { self = e instanceof E.GameError; }
+    R.guards = bad && self && g.setEnvoy('auto').relations.auto;
+    const store = E.memoryStorage();
+    const g1 = new E.Game(store);
+    g1.newGame({ seed: 16, faction: 'nlf' });
+    g1.fastSim(3, 'advisor');
+    delete g1.save.state.rel;
+    delete g1.save.state.plan;
+    g1.persist();
+    const g2 = new E.Game(store);
+    let ok = false;
+    try { g2.fastSim(6, 'advisor'); ok = g2.view().relations.rows.length > 0; } catch (e) { ok = false; }
+    R.legacy = ok;
+  }
+  out.relations = R;
 }
 
 // ------------------------------------------------------------------------------------------------ determinism

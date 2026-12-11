@@ -1,4 +1,4 @@
-// INDOCHINA-2025 // BOARD_CMD — 02-engine.js
+// INDOCHINA-2025 // BOARD_CMD — 03-engine.js
 // Monthly dice-allocation strategy board game engine (1945-09 → 2025-12), 100% client-side.
 //
 // One turn = one month. At the start of every month the player's dice pool is rolled (default 5 d6, each die with a
@@ -178,6 +178,22 @@
     II: { north: ['Moscow', 'Beijing', 'Stockholm', 'New Delhi'], south: ['Washington', 'Canberra', 'Seoul', 'Paris'] },
   };
 
+  // ============================================================================================ playable factions
+  // Faction data, agendas, decision points and the rival playbook live in 02-factions.js (BC.factions).
+  const { FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, IMPROVISED_OPS, ACTORS, PATRONS, REL_START, REL_ERA3,
+    REL_EVENTS } = BC.factions;
+  const factionKey = (s) => (s.faction && FACTIONS[s.faction] ? s.faction : DEFAULT_FACTION[s.side] || 'viet_minh');
+  const factionOf = (s) => FACTIONS[factionKey(s)];
+  /** Flag of the force the player commands now: the faction's flag, or the governing state's flag in Era III. */
+  function flagNow(s) {
+    if (s.era === 'III') return playerBloc(s) === 'north' ? 'drv' : 'sov';
+    return factionOf(s).flag;
+  }
+  function factionList() {
+    return Object.entries(FACTIONS).map(([key, f]) => ({ key, bloc: f.bloc, tier: f.tier, flag: f.flag, name: f.name,
+      years: f.years, difficulty: f.difficulty, blurb: f.blurb, handoff_to: f.handoff ? f.handoff.to : null }));
+  }
+
   // ============================================================================================ helpers
   const clamp = (v, lo = 0, hi = 100) => (v < lo ? lo : v > hi ? hi : v);
   const r = (v, nd = 2) => { const f = 10 ** nd; return Math.round(Number(v) * f) / f; };
@@ -249,6 +265,14 @@
       if (side === 'north') return { player: north, rival: [...south, 'Beijing'], north, south };
       return { player: south, rival: [...north, 'Beijing'], north, south };
     }
+    // The chosen faction speaks with its own names while it fights (not once its bloc governs a unified state).
+    if (structure !== `unified_${side}`) {
+      const own = factionOf(s).names(era, year);
+      if (own) {
+        if (side === 'north') north = own;
+        else south = own;
+      }
+    }
     return side === 'north'
       ? { player: north, rival: south, north, south }
       : { player: south, rival: north, north, south };
@@ -287,11 +311,15 @@
     return out;
   }
 
-  function initialState(seed, side, diceCount) {
+  function initialState(seed, side, diceCount, faction = null) {
     const north = side !== 'south';
-    return {
+    const fk = faction && FACTIONS[faction] && FACTIONS[faction].bloc === (north ? 'north' : 'south')
+      ? faction : DEFAULT_FACTION[north ? 'north' : 'south'];
+    const s = {
       seed: Number(seed),
       side: north ? 'north' : 'south',
+      faction: fk,
+      faction_origin: fk,
       dice_count: diceCount,
       turn: 0,
       finished: false,
@@ -316,6 +344,8 @@
         settlement: null, era2_outcome: null, escalation_months: 0, border_war_until: null,
         status_before_border_war: null,
       },
+      plan: newPlan(),
+      rel: null,
       swan_last: {},
       swans_fired: [],
       anchors_fired: [],
@@ -325,6 +355,8 @@
       radar: null,
       last_rival_dice: [],
     };
+    for (const [k, d] of Object.entries(FACTIONS[fk].start)) s.m[k] = clamp(s.m[k] + d);
+    return s;
   }
 
   // ============================================================================================ effects
@@ -476,6 +508,7 @@
     if (s.side === 'south' && s.flags.us_intervention) p += 0.25;
     if (s.side === 'north' && year >= 1950 && s.era !== 'III') p += 0.10;
     if (s.side === 'south' && s.era === 'I' && year >= 1950) p += 0.10;
+    if (s.era !== 'III') p += factionOf(s).power + REL_POWER * relDev(s);
     return p;
   }
 
@@ -622,7 +655,9 @@
 
     if (s.era === 'I' && s.structure === 'colonial') {
       if (st === 'august_revolution') {
-        if (ymGte(year, month, 1946, 12) || (ymGte(year, month, 1946, 6) && rng.random() < 0.05)) {
+        const warAt = flags.war_delay ? [1947, 12] : [1946, 12];
+        const early = !flags.war_delay && ymGte(year, month, 1946, 6) && rng.random() < 0.05;
+        if (ymGte(year, month, warAt[0], warAt[1]) || early) {
           setStatus(s, 'first_indochina_war');
           out.push('War breaks out: open fighting between the French Union and the Viet Minh spreads from Hanoi to the countryside. Status: First Indochina War.');
         }
@@ -637,7 +672,7 @@
           out.push(settleEraOne(s, 'Negotiated settlement'));
         }
       } else if (st === 'ceasefire_talks') {
-        if (rng.random() < 0.12) {
+        if (rng.random() < (ymGte(year, month, 1953, 6) ? 0.12 : 0.03)) {
           out.push(settleEraOne(s, 'Early ceasefire'));
         } else if (monthsIn >= 12 && s.m.exhaustion < 40) {
           pr.ceasefire = 0.5;
@@ -664,7 +699,8 @@
           out.push('Neutral confederation: under great-power guarantees both zones demobilize into a neutral confederation.');
         } else if (st === 'cold_peace') {
           const p = 0.01 + 0.03 * gravity(year, 1959, 3);
-          if (year >= 1957 && rng.random() < p) {
+          const pp = p + (flags.early_insurgency ? 0.06 : 0);
+          if (year >= (flags.early_insurgency ? 1955 : 1957) && rng.random() < pp) {
             setStatus(s, 'southern_insurgency');
             out.push('Southern insurgency: armed cells rise in the southern countryside; the cold peace is over.');
           }
@@ -786,6 +822,7 @@
       note = ' Two states face each other across a fortified line.';
     }
     s.m.exhaustion = Math.max(0, s.m.exhaustion - 10);
+    relEnterEraThree(s);
     return 'ERA III begins (1976–2025): Reconstruction & Modern Geopolitics. The five sections now drive Industrial '
       + '& GDP Growth, Trade & Supply Chains, Regional Diplomacy & Maritime Security, Domestic Stability and Tech '
       + `& Infrastructure.${note}`;
@@ -1080,6 +1117,431 @@
     };
   }
 
+  // ============================================================================================ relations
+  // Other factions and foreign patrons hold a score toward the player (-100..100). Data: 02-factions.js.
+  // DIPLOMACY dice send envoys to one target (the player's pick, or AUTO), ECONOMY pays allied militias, history
+  // shifts scores on its dates, and scores drift back toward where history alone would put them (`hist`).
+  const REL_DRIFT = 0.03;
+  const REL_POWER = 0.08;
+  const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  const relStatus = (v) => (v >= 50 ? 'ALLIED' : v >= 15 ? 'FRIENDLY' : v > -15 ? 'NEUTRAL' : v > -50 ? 'HOSTILE' : 'AT WAR');
+  function actorInfo(k) {
+    if (ACTORS[k]) {
+      const f = FACTIONS[k];
+      return { kind: 'faction', flag: f.flag, bloc: f.bloc, minor: f.tier === 'minor', ...ACTORS[k] };
+    }
+    return { kind: 'patron', minor: false, ...PATRONS[k] };
+  }
+  const ACTOR_KEYS = [...Object.keys(ACTORS), ...Object.keys(PATRONS)];
+  function actorActive(s, k, year, month) {
+    if (k === factionKey(s) || (ACTORS[k] && s.era === 'III')) return false;
+    const [from, to] = actorInfo(k).active;
+    return ymGte(year, month, from[0], from[1]) && !ymGte(year, month, to[0], to[1] + 1);
+  }
+  const naturalSide = (s, k) => (actorInfo(k).bloc === playerBloc(s) ? 'player' : 'rival');
+  function relStart(s, k) {
+    const row = REL_START[factionKey(s)] || {};
+    if (row[k] !== undefined) return row[k];
+    return naturalSide(s, k) === 'player' ? 40 : -50;
+  }
+
+  /** Creates/refreshes the relations table for the month being played (old saves get one on first use). */
+  function ensureRel(s, year, month) {
+    if (!s.rel) s.rel = { actors: {}, envoy: 'auto', last: null };
+    for (const k of ACTOR_KEYS) {
+      const on = actorActive(s, k, year, month);
+      let e = s.rel.actors[k];
+      if (on && !e) {
+        const v = relStart(s, k);
+        e = s.rel.actors[k] = { score: v, hist: v, side: naturalSide(s, k), active: true };
+      }
+      if (e) e.active = on;
+    }
+    return s.rel;
+  }
+  const relActive = (s) => Object.entries(s.rel ? s.rel.actors : {}).filter(([, e]) => e.active);
+
+  /** Weighted gap between the actual relations and the historical ones (positive = better than history). */
+  function relDev(s) {
+    let x = 0;
+    for (const [k, e] of relActive(s)) x += actorInfo(k).weight * (e.score - e.hist) / 100;
+    return x;
+  }
+  /** Allied minor factions fight beside you when an enemy operation lands. */
+  const relDefense = (s) => 1.0 * relActive(s).filter(([k, e]) => actorInfo(k).minor && e.side === 'player' && e.score >= 50).length;
+
+  /** Who the envoys go to: the player's pick if still active, else the AUTO choice. */
+  function envoyTarget(s) {
+    const rel = s.rel;
+    if (!rel) return null;
+    if (rel.envoy !== 'auto' && rel.actors[rel.envoy] && rel.actors[rel.envoy].active) return rel.envoy;
+    return autoEnvoy(s);
+  }
+  function autoEnvoy(s) {
+    const act = relActive(s).map(([k, e]) => ({ k, e, a: actorInfo(k), nat: naturalSide(s, k) }));
+    const best = (list, score) => (list.length ? list.reduce((a, b) => (score(b) > score(a) ? b : a)).k : null);
+    return best(act.filter((x) => x.a.minor && x.nat === 'player' && x.e.score < 25), (x) => -x.e.score) // ally at risk
+      || best(act.filter((x) => x.a.kind === 'patron' && x.nat === 'player' && x.e.score < x.e.hist - 5), (x) => x.e.hist - x.e.score) // aid slipping
+      || best(act.filter((x) => x.a.minor && x.nat === 'rival' && x.e.score > -35), (x) => x.e.score) // enemy faction to win over
+      || best(act, (x) => x.a.weight * (x.e.hist - x.e.score)); // otherwise: the relation furthest below history
+  }
+  const relEventApplies = (s, ev) => (ev.to === 'any' ? true
+    : typeof ev.to === 'string' ? ev.to === `bloc:${playerBloc(s)}` : ev.to.includes(factionKey(s)));
+
+  /** One month of relations, run right after the sections resolve. Returns narration for the INTEL dispatch. */
+  function relMonth(s, year, month, alloc, results) {
+    const rel = ensureRel(s, year, month);
+    const out = [];
+    const nameOf = (k) => actorInfo(k).name;
+    const bump = (e, d) => { e.score = clamp(e.score + d, -100, 100); };
+    // 1) history
+    for (const ev of REL_EVENTS) {
+      if (ev.ym[0] !== year || ev.ym[1] !== month) continue;
+      const e = rel.actors[ev.actor];
+      if (!e || !e.active || !relEventApplies(s, ev)) continue;
+      e.hist = clamp(e.hist + ev.delta, -100, 100);
+      bump(e, ev.delta);
+      out.push(`RELATIONS: ${ev.text} (${nameOf(ev.actor)} ${ev.delta > 0 ? '+' : ''}${ev.delta})`);
+    }
+    // 2) envoys (DIPLOMACY dice) and payments (ECONOMY dice)
+    const res = (sec) => results.find((x) => x.section === sec);
+    const dip = res('DIPLOMACY');
+    const target = envoyTarget(s);
+    rel.last = null;
+    if (target && dip && dip.pips > 0) {
+      const d = dip.success ? (2 + 0.35 * dip.pips) * (dip.critical ? 1.5 : 1) : (dip.fumble ? -3 : -1.5);
+      bump(rel.actors[target], d);
+      rel.last = { target, delta: r(d, 1), ym: ymStr(s.turn) };
+    }
+    const eco = res('ECONOMY');
+    if (eco && eco.success && eco.pips > 0) {
+      for (const [k, e] of relActive(s)) if (actorInfo(k).minor && e.side === 'player') bump(e, 1);
+    }
+    // 3) drift back toward history, side switches, raids, talks
+    for (const [k, e] of relActive(s)) {
+      e.score = clamp(e.score + (e.hist - e.score) * REL_DRIFT, -100, 100);
+      const a = actorInfo(k);
+      if (!a.minor) continue;
+      const nat = naturalSide(s, k);
+      if (nat === 'player' && e.side === 'player' && e.score <= -20) {
+        e.side = 'rival';
+        applyEffects(s, { rival: { strength: 12 * a.weight }, control: -5 * a.weight });
+        s.history_marks.push({ turn: s.turn, label: `${cap(a.name)} defects`, kind: 'black_swan' });
+        out.push(`DEFECTION: ${cap(a.name)} goes over to the enemy.`);
+      } else if (nat === 'player' && e.side === 'rival' && e.score >= 10) {
+        e.side = 'player';
+        out.push(`RELATIONS: ${cap(a.name)} returns to your side.`);
+      } else if (nat === 'rival' && e.side === 'rival' && e.score >= 20) {
+        e.side = 'player';
+        applyEffects(s, { rival: { strength: -12 * a.weight }, control: 5 * a.weight });
+        s.history_marks.push({ turn: s.turn, label: `${cap(a.name)} won over`, kind: 'black_swan' });
+        out.push(`WON OVER: ${cap(a.name)} changes sides and joins you.`);
+      } else if (nat === 'rival' && e.side === 'player' && e.score <= -10) {
+        e.side = 'rival';
+        out.push(`RELATIONS: ${cap(a.name)} goes back to the enemy.`);
+      }
+      if (e.side === 'rival' && e.score <= -50 && s.era !== 'III') {
+        applyPlayer(s, { volatility: 1.2 * a.weight, economy: -0.8 * a.weight });
+      }
+    }
+    for (const [k, e] of relActive(s)) {
+      const a = actorInfo(k);
+      if (a.kind !== 'faction' || a.minor || naturalSide(s, k) !== 'rival' || e.score < 30) continue;
+      // Courting the enemy's main force opens a channel for talks.
+      if (s.era === 'I' && s.structure === 'colonial') s.pressure.ceasefire = Math.min(2, s.pressure.ceasefire + 0.01);
+      if (s.era === 'II' && s.structure === 'partition') s.pressure.neutrality = Math.min(2, s.pressure.neutrality + 0.006);
+    }
+    if (s.era === 'III') {
+      const x = Math.max(-1, Math.min(1, relDev(s)));
+      if (x) applyPlayer(s, { trade: 0.6 * x, diplomacy: 0.4 * x });
+    }
+    return out;
+  }
+
+  /** Era III: patrons' historical baselines re-based by the governing bloc; the player's gains or losses carry over. */
+  function relEnterEraThree(s) {
+    if (!s.rel) return;
+    const base = REL_ERA3[playerBloc(s)];
+    for (const [k, e] of Object.entries(s.rel.actors)) {
+      if (base[k] === undefined) continue;
+      const shift = base[k] - e.hist;
+      e.hist = base[k];
+      e.score = clamp(e.score + shift, -100, 100);
+      e.side = naturalSide(s, k);
+    }
+  }
+
+  function relView(s) {
+    const rel = s.rel || { actors: {}, envoy: 'auto', last: null };
+    const target = envoyTarget(s);
+    const rows = relActive(s).map(([k, e]) => {
+      const a = actorInfo(k);
+      const nat = naturalSide(s, k);
+      return { key: k, name: a.name, flag: a.flag, kind: a.kind, minor: a.minor, score: r(e.score, 1), hist: r(e.hist, 1),
+        status: relStatus(e.score), side: e.side, natural: nat, envoy: k === target,
+        switched: a.minor && e.side !== nat, at_risk: a.minor && nat === 'player' && e.side === 'player' && e.score < 0,
+        winnable: a.minor && nat === 'rival' && e.side === 'rival' && e.score > -15 };
+    });
+    const order = { player: 0, rival: 1 };
+    rows.sort((a, b) => order[a.side] - order[b.side] || b.score - a.score);
+    return { rows, envoy: rel.envoy, target, target_name: target ? actorInfo(target).name : null,
+      auto: rel.envoy === 'auto' || !(rel.actors[rel.envoy] && rel.actors[rel.envoy].active), last: rel.last,
+      dev: r(relDev(s), 2) };
+  }
+
+  // ============================================================================================ command plan layer
+  // Faction agendas, faction decision points (forks) and the rival's historical playbook. Data: 02-factions.js.
+  const STAT_LABELS = {
+    control: 'Control', north_share: 'Northern share', logistics: 'Logistics', diplomacy: 'Diplomacy',
+    economy: 'Economy', exhaustion: 'Exhaustion', volatility: 'Volatility', covert: 'Intel edge',
+    rival_strength: 'Rival strength', gdp: 'GDP', trade: 'Trade', maritime: 'Maritime', stability: 'Stability',
+    tech: 'Tech',
+  };
+  /** Which section moves a goal stat (used by the advisor and shown in the plan panel). */
+  const STAT_SECTION = {
+    control: 'MILITARY', rival_strength: 'MILITARY', logistics: 'LOGISTICS', diplomacy: 'DIPLOMACY', covert: 'COVERT',
+    volatility: 'COVERT', economy: 'ECONOMY', exhaustion: 'ECONOMY', gdp: 'ECONOMY', trade: 'LOGISTICS',
+    maritime: 'DIPLOMACY', stability: 'COVERT', tech: 'MILITARY',
+  };
+  const IMPROVISE_EVERY = 18;
+
+  function newPlan() {
+    return { agenda: {}, forks: {}, ops: {}, stance: {}, improv_last: -IMPROVISE_EVERY,
+      record: { met: 0, failed: 0, off: 0, hist: 0, repelled: 0, lost: 0 } };
+  }
+  /** Saves from before the plan layer get an empty plan (no SAVE_VERSION bump needed). */
+  function ensurePlan(s) {
+    if (!s.plan) s.plan = newPlan();
+    if (!s.plan.stance) s.plan.stance = {};
+    return s.plan;
+  }
+
+  function statOf(s, key) {
+    if (key === 'control') return control(s);
+    if (key === 'north_share') return s.north_share;
+    if (key === 'rival_strength') return s.rival.strength;
+    if (key in s.m) return s.m[key];
+    if (key in s.dev) return s.dev[key];
+    return 0;
+  }
+  function matchWhen(s, w) {
+    if (!w) return true;
+    if (w.era && !w.era.includes(s.era)) return false;
+    if (w.structure && !w.structure.includes(s.structure)) return false;
+    if (w.status && !w.status.includes(s.status)) return false;
+    if (w.us !== undefined && Boolean(s.flags.us_intervention) !== w.us) return false;
+    if (w.flag && !s.flags[w.flag]) return false;
+    if (w.noFlag && s.flags[w.noFlag]) return false;
+    return true;
+  }
+  const condMet = (s, c) => (c.gte !== undefined ? statOf(s, c.stat) >= c.gte : statOf(s, c.stat) <= c.lte);
+  const goalMet = (s, goal) => goal.every((c) => condMet(s, c));
+  const goalView = (s, goal) => goal.map((c) => ({ stat: c.stat, label: STAT_LABELS[c.stat] || c.stat,
+    op: c.gte !== undefined ? '≥' : '≤', target: c.gte !== undefined ? c.gte : c.lte, now: r(statOf(s, c.stat), 1),
+    met: condMet(s, c), section: STAT_SECTION[c.stat] || null }));
+  const goalText = (goal) => goal.map((c) => `${STAT_LABELS[c.stat] || c.stat} ${c.gte !== undefined ? '≥' : '≤'} ${c.gte !== undefined ? c.gte : c.lte}`).join(' and ');
+  const sectionLabel = (s, sec) => SECTION_INFO[s.era === 'III' ? 'III' : 'war'][sec].label;
+
+  /** Applies a plan effect bundle; handles the fork-only `unify` key. Returns extra narration, if any. */
+  function applyPlanEffect(s, eff) {
+    if (!eff) return null;
+    const { unify: bloc, ...rest } = eff;
+    applyEffects(s, rest);
+    if (bloc && s.structure !== `unified_${bloc}`) return unify(s, bloc, 'Off-road history');
+    return null;
+  }
+
+  /** The world has left the historical path: an off-road fork was taken, or the structure differs from history. */
+  function offPath(s, year) {
+    const p = ensurePlan(s);
+    if (Object.values(p.forks).includes('off')) return true;
+    if (relActive(s).some(([k, e]) => actorInfo(k).minor && e.side !== naturalSide(s, k))) return true;
+    if (s.structure === 'confederation' || s.structure === 'unified_south') return true;
+    if (s.structure === 'unified_north' && year < 1975) return true;
+    if (s.line && s.line !== 17) return true;
+    if (s.era === 'III' && s.structure !== 'unified_north') return true;
+    return false;
+  }
+  const rivalBloc = (s) => (s.era === 'III' ? 'regional' : other(playerBloc(s)));
+
+  /** How badly each section needs dice (the advisor's heuristic; also the rival's view of your weak spot). */
+  function sectionNeed(s) {
+    const { m, dev } = s;
+    return s.era === 'III'
+      ? { MILITARY: 100 - dev.tech, LOGISTICS: 100 - dev.trade, DIPLOMACY: 100 - (m.diplomacy + dev.maritime) / 2,
+        COVERT: 100 - dev.stability, ECONOMY: 100 - dev.gdp }
+      : { MILITARY: (100 - control(s)) * (0.6 + s.intensity), LOGISTICS: 100 - m.logistics,
+        DIPLOMACY: 100 - m.diplomacy, COVERT: m.volatility, ECONOMY: 100 - m.economy };
+  }
+  function weakestSection(s) {
+    const need = sectionNeed(s);
+    let best = SECTIONS[0];
+    for (const k of SECTIONS) if (need[k] > need[best]) best = k;
+    return best;
+  }
+
+  // ------------------------------------------------------------------ 1) agenda
+  /** End of month t: resolve open objectives, then issue the ones that start next month. Returns narration. */
+  function updateAgenda(s, t) {
+    const p = ensurePlan(s);
+    const out = [];
+    for (const [key, st] of Object.entries(p.agenda)) {
+      if (st.status !== 'open') continue;
+      const a = (AGENDAS[st.faction] || []).find((x) => x.key === key);
+      if (!a) { st.status = 'failed'; continue; }
+      if (goalMet(s, a.goal)) {
+        st.status = 'met';
+        p.record.met += 1;
+        applyPlanEffect(s, a.reward.effect);
+        out.push(`OBJECTIVE MET: ${a.title}. ${a.reward.text}`);
+      } else if (t >= st.due) {
+        st.status = 'failed';
+        p.record.failed += 1;
+        applyPlanEffect(s, a.penalty.effect);
+        out.push(`OBJECTIVE FAILED: ${a.title}. ${a.penalty.text}`);
+      }
+    }
+    const next = t + 1;
+    if (next > LAST_TURN) return out;
+    const fk = factionKey(s);
+    for (const a of AGENDAS[fk] || []) {
+      if (p.agenda[a.key] || turnOf(a.ym[0], a.ym[1]) !== next || !matchWhen(s, a.when)) continue;
+      const due = next + a.months - 1;
+      p.agenda[a.key] = { status: 'open', faction: fk, opened: next, due };
+      out.push(`NEW ORDERS: ${a.title}. ${a.brief} Goal: ${goalText(a.goal)} by ${ymStr(due)}.`);
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------ 2) forks
+  function runForks(s, year, month) {
+    const p = ensurePlan(s);
+    const out = [];
+    for (const f of FORKS[factionKey(s)] || []) {
+      if (p.forks[f.key] || f.ym[0] !== year || f.ym[1] !== month || !matchWhen(s, f.when)) continue;
+      const able = goalMet(s, f.test);
+      const off = able && p.stance[f.key] !== 'hist';
+      const branch = off ? f.off : f.hist;
+      p.forks[f.key] = off ? 'off' : 'hist';
+      p.record[off ? 'off' : 'hist'] += 1;
+      const extra = applyPlanEffect(s, branch.effect);
+      if (off) s.history_marks.push({ turn: s.turn, label: branch.title, kind: 'black_swan' });
+      const chose = able && !off ? ' (by your choice)' : '';
+      const text = branch.text ? `${off ? 'OFF-ROAD' : `HISTORY HOLDS${chose}`}: ${branch.text}` : null;
+      if (text) out.push(extra ? `${text} ${extra}` : text);
+      else if (extra) out.push(extra);
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------------ 3) rival playbook
+  /** End of month t: issue intel on rival ops due within their warning window, and improvise when off-path. */
+  function planRivalOps(s, t, rng) {
+    const p = ensurePlan(s);
+    const out = [];
+    if (t + 1 > LAST_TURN) return out;
+    const [year] = turnToYm(t);
+    const adapted = offPath(s, year);
+    const bloc = rivalBloc(s);
+    for (const o of RIVAL_OPS) {
+      const ot = turnOf(o.ym[0], o.ym[1]);
+      if (p.ops[o.key] || ot <= t || ot - t > o.warn || o.bloc !== bloc || !matchWhen(s, o.when)) continue;
+      const counter = adapted ? weakestSection(s) : o.counter;
+      p.ops[o.key] = { status: 'warned', turn: ot, counter, adapted, power: o.power + (adapted ? 1 : 0) };
+      const adaptNote = adapted && counter !== o.counter
+        ? ` History has changed, so the enemy has rewritten the plan to hit your weakest front: ${sectionLabel(s, counter)}.` : '';
+      out.push(`INTEL: ${o.name} expected ${ymStr(ot)}. ${o.plan} Counter with ${sectionLabel(s, counter)} dice that month.${adaptNote}`);
+    }
+    // Improvised operations once the war has left the historical path (Eras I–II, at war).
+    const pending = Object.values(p.ops).some((x) => x.status === 'warned');
+    if (adapted && s.era !== 'III' && WAR_STATUSES.has(s.status) && !pending && t - p.improv_last >= IMPROVISE_EVERY) {
+      const tpl = pick(IMPROVISED_OPS, rng);
+      const ot = t + 3;
+      if (ot <= LAST_TURN) {
+        const counter = weakestSection(s);
+        p.ops[`imp_${ot}`] = { status: 'warned', turn: ot, counter, adapted: true, power: 3, improvised: true,
+          name: tpl.name, plan: tpl.plan, win: tpl.win, lose: tpl.lose };
+        p.improv_last = t;
+        out.push(`INTEL: ${tpl.name} expected ${ymStr(ot)}. ${tpl.plan} Counter with ${sectionLabel(s, counter)} dice that month.`);
+      }
+    }
+    return out;
+  }
+
+  const opData = (key, st) => (st.improvised ? st : RIVAL_OPS.find((o) => o.key === key));
+
+  /** During month t: the rival executes the ops planned for this month. Returns narration. */
+  function runRivalOps(s, year, alloc, results, rng) {
+    const p = ensurePlan(s);
+    const out = [];
+    for (const [key, st] of Object.entries(p.ops)) {
+      if (st.status !== 'warned' || st.turn !== s.turn) continue;
+      const o = opData(key, st);
+      if (!o) { st.status = 'cancelled'; continue; }
+      if (!st.improvised && (o.bloc !== rivalBloc(s) || !matchWhen(s, o.when))) {
+        st.status = 'cancelled';
+        out.push(`INTEL: ${o.name} is called off; the situation it was planned for no longer exists.`);
+        continue;
+      }
+      const rd = [0, 0, 0, 0].map(() => rng.randint(1, 6));
+      const attack = rd.reduce((a, b) => a + b, 0) * (s.rival.strength / 50) + 2 + 1.5 * st.power;
+      const pips = (alloc[st.counter] || []).reduce((a, b) => a + b, 0);
+      const secOk = results.some((x) => x.section === st.counter && x.success);
+      const allies = relDefense(s);
+      const defense = 6 + 6 * playerPower(s, year) + 1.2 * pips + (secOk ? 3 : 0) + allies;
+      const held = defense >= attack;
+      st.status = held ? 'repelled' : 'lost';
+      st.attack = r(attack, 1);
+      st.defense = r(defense, 1);
+      p.record[held ? 'repelled' : 'lost'] += 1;
+      applyPlanEffect(s, held ? o.lose : o.win);
+      s.history_marks.push({ turn: s.turn, label: o.name, kind: 'escalation' });
+      const how = `${sectionLabel(s, st.counter)} ${pips} pips${secOk ? ' + section success' : ''}${allies ? ' + allies' : ''}; defense ${st.defense} vs attack ${st.attack}`;
+      out.push(held ? `ENEMY OP REPELLED: ${o.name} is beaten off (${how}).` : `ENEMY OP SUCCEEDS: ${o.name} hits home (${how}).`);
+    }
+    return out;
+  }
+
+  /** The plan panel: open objectives, upcoming decision points, rival intel and the running record. */
+  function planView(s) {
+    const p = ensurePlan(s);
+    const t = s.turn;
+    const objectives = [];
+    for (const [key, st] of Object.entries(p.agenda)) {
+      if (st.status !== 'open') continue;
+      const a = (AGENDAS[st.faction] || []).find((x) => x.key === key);
+      if (!a) continue;
+      objectives.push({ key, title: a.title, brief: a.brief, due: ymStr(st.due), months_left: st.due - t + 1,
+        goals: goalView(s, a.goal), reward: a.reward.text, penalty: a.penalty.text });
+    }
+    const forks = [];
+    for (const f of FORKS[factionKey(s)] || []) {
+      const ft = turnOf(f.ym[0], f.ym[1]);
+      if (p.forks[f.key] || ft < t || ft - t > 12 || !matchWhen(s, f.when)) continue;
+      forks.push({ key: f.key, title: f.title, ym: ymStr(ft), months: ft - t, tests: goalView(s, f.test),
+        able: goalMet(s, f.test), stance: p.stance[f.key] === 'hist' ? 'hist' : 'off',
+        off: f.off.title, off_text: f.off.text, hist: f.hist.title, hist_text: f.hist.text });
+    }
+    const intel = [];
+    for (const [key, st] of Object.entries(p.ops)) {
+      if (st.status !== 'warned') continue;
+      const o = opData(key, st);
+      if (!o) continue;
+      intel.push({ key, name: o.name, plan: o.plan, ym: ymStr(st.turn), months: st.turn - t, counter: st.counter,
+        counter_label: sectionLabel(s, st.counter), adapted: Boolean(st.adapted), improvised: Boolean(st.improvised),
+        power: st.power });
+    }
+    intel.sort((a, b) => a.months - b.months);
+    const recent = Object.entries(p.ops).filter(([, st]) => st.status === 'repelled' || st.status === 'lost')
+      .sort((a, b) => b[1].turn - a[1].turn).slice(0, 3)
+      .map(([key, st]) => {
+        const o = opData(key, st);
+        return { name: o ? o.name : key, ym: ymStr(st.turn), held: st.status === 'repelled' };
+      });
+    const [year] = turnToYm(t);
+    return { objectives, forks, intel, recent, record: { ...p.record }, off_path: offPath(s, year) };
+  }
+
   // ============================================================================================ monthly resolution
   const partnerFor = (s, bloc, rng) => (PARTNERS[s.era] ? pick(PARTNERS[s.era][bloc], rng) : null);
   const roleName = (role, names, rng) => (names[role] ? pick(names[role], rng) : role);
@@ -1107,7 +1569,8 @@
       const critical = success && roll < p * 0.12;
       const fumble = !success && roll > 100 - (100 - p) * 0.15;
       const pips = odds[sec].pips;
-      const [eff, delta] = sectionEffect(s, sec, success, critical, fumble, 1 + 0.04 * pips, rr);
+      const edge = s.era !== 'III' ? (factionOf(s).edge[sec] || 1) : 1;
+      const [eff, delta] = sectionEffect(s, sec, success, critical, fumble, (1 + 0.04 * pips) * edge, rr);
       applyEffects(s, eff);
       results.push({ section: sec, dice: alloc[sec], pips, base: odds[sec].base, odds: p, synergy: odds[sec].synergy,
         roll: r(roll, 1), success, critical, fumble, delta: r(delta, 2) });
@@ -1118,8 +1581,16 @@
     const unspent = Math.max(0, dice.length - used);
     if (unspent) applyPlayer(s, { exhaustion: -RESERVE_EXHAUSTION_RELIEF * unspent, volatility: -RESERVE_VOLATILITY_RELIEF * unspent });
 
+    // 2b) the rival's planned operation for this month (dice contest against the counter section)
+    ensurePlan(s);
+    const planNotes = relMonth(s, year, month, alloc, results);
+    planNotes.push(...runRivalOps(s, year, alloc, results, rngFor(seed, t, 'op')));
+
     // 3) theater dynamics
     const dyn = theaterDynamics(s, year, rngFor(seed, t, 'rival'));
+
+    // 3b) the faction's decision points: meet the test to go off-road, miss it and history repeats
+    const forkEvents = runForks(s, year, month);
 
     // 4) historical anchors
     const anchorEvents = [];
@@ -1130,9 +1601,21 @@
       s.anchors_fired.push(a.key);
       anchorEvents.push(a.text);
     }
+    anchorEvents.unshift(...forkEvents);
+
+    // 4b) historical command handoff of the player's faction (e.g. French Union -> State of Vietnam, 1956)
+    const fx = factionOf(s);
+    if (fx.handoff && s.era === 'II' && !s.flags.no_handoff && ymGte(year, month, fx.handoff.ym[0], fx.handoff.ym[1])) {
+      s.faction = fx.handoff.to;
+      s.history_marks.push({ turn: t, label: 'Command handoff', kind: 'settlement' });
+      anchorEvents.push(fx.handoff.text);
+    }
 
     // 5) status machine
     const transitions = updateStatus(s, year, month, rngFor(seed, t, 'status'));
+
+    // 5b) agenda (resolve open objectives, issue the next ones) and rival intel for the coming months
+    planNotes.push(...updateAgenda(s, t), ...planRivalOps(s, t, rngFor(seed, t, 'op-plan')));
 
     // 6) black swan
     let swanRec = null;
@@ -1191,6 +1674,11 @@
       fixed.push({ kind: 'BLACK SWAN', category: 'black_swan', template_id: tid, section: null, text, swan: swanRec.key });
     }
     fixed = fixed.concat(anchorEvents.map((text) => ({ kind: 'EVENT', category: 'anchor', template_id: null, section: null, text })));
+    if (planNotes.length) {
+      // All plan-layer notes of the month share one INTEL dispatch, placed right after the status transitions.
+      const intel = { kind: 'INTEL', category: 'plan', template_id: null, section: null, text: planNotes.join(' ▸ ') };
+      fixed.splice(Math.min(transitions.length, 2), 0, intel);
+    }
     const overflow = fixed.slice(3).map((f) => f.text);
     fixed = fixed.slice(0, 3);
 
@@ -1271,12 +1759,17 @@
 
   /** FAST-SIM / ADVISOR PLACE: put the highest dice where the weakest section metric is (greedy, deterministic). */
   function advisorAllocation(s, dice) {
-    const { m, dev } = s;
-    const need = s.era === 'III'
-      ? { MILITARY: 100 - dev.tech, LOGISTICS: 100 - dev.trade, DIPLOMACY: 100 - (m.diplomacy + dev.maritime) / 2,
-        COVERT: 100 - dev.stability, ECONOMY: 100 - dev.gdp }
-      : { MILITARY: (100 - control(s)) * (0.6 + s.intensity), LOGISTICS: 100 - m.logistics,
-        DIPLOMACY: 100 - m.diplomacy, COVERT: m.volatility, ECONOMY: 100 - m.economy };
+    const need = sectionNeed(s);
+    // Envoys: when an ally is close to defecting, DIPLOMACY gets priority.
+    if (relActive(s).some(([k, e]) => actorInfo(k).minor && naturalSide(s, k) === 'player' && e.score < 10)) need.DIPLOMACY += 15;
+    // The advisor reads the plan: defend against this month's enemy operation, then chase open objectives.
+    const p = ensurePlan(s);
+    for (const st of Object.values(p.ops)) if (st.status === 'warned' && st.turn === s.turn) need[st.counter] += 35;
+    for (const [key, st] of Object.entries(p.agenda)) {
+      if (st.status !== 'open') continue;
+      const a = (AGENDAS[st.faction] || []).find((x) => x.key === key);
+      for (const g of a ? goalView(s, a.goal) : []) if (!g.met && g.section) need[g.section] += 25;
+    }
     const out = {};
     const sorted = dice.slice().sort((a, b) => b.value - a.value || (a.die_id < b.die_id ? -1 : 1));
     for (const d of sorted) {
@@ -1370,22 +1863,27 @@
       const s = this.save.state;
       const score = s.score_n ? s.score_sum / s.score_n : compositeScore(s);
       const list = this.archive().filter((g) => g.id !== this.save.id);
-      list.unshift({ id: this.save.id, seed: s.seed, side: s.side, ym: ymStr(s.turn), finished: s.finished,
+      list.unshift({ id: this.save.id, seed: s.seed, side: s.side, faction: s.faction_origin || factionKey(s),
+        ym: ymStr(s.turn), finished: s.finished,
         score: r(score, 1), grade: grade(score), structure: s.structure, saved_at: new Date().toISOString() });
       try { this.storage.set(KEY_ARCHIVE, JSON.stringify(list.slice(0, 20))); } catch { /* ignore */ }
     }
 
     // ------------------------------------------------------------------ games
-    newGame({ seed = null, side = null, dice = null } = {}) {
+    newGame({ seed = null, side = null, dice = null, faction = null } = {}) {
       if (this.save) this.archiveCurrent();
       const sd = seed === null || seed === undefined || seed === ''
         ? 1 + Math.floor(Math.random() * 2000000000) : Number(seed);
       if (!Number.isInteger(sd) || sd < 1 || sd > 2000000000) throw new GameError('Seed must be a whole number from 1 to 2000000000.');
-      const sideV = (side || this.defaults.side || 'north').toLowerCase();
+      if (faction !== null && faction !== undefined && faction !== '' && !FACTIONS[faction]) {
+        throw new GameError(`unknown faction ${faction}`);
+      }
+      const fk = faction ? faction : null;
+      const sideV = fk ? FACTIONS[fk].bloc : (side || this.defaults.side || 'north').toLowerCase();
       if (sideV !== 'north' && sideV !== 'south') throw new GameError("side must be 'north' or 'south'");
       const n = Number(dice ?? this.defaults.dice);
       if (!(n >= MIN_DICE && n <= MAX_DICE)) throw new GameError(`dice must be between ${MIN_DICE} and ${MAX_DICE}`);
-      const state = initialState(sd, sideV, n);
+      const state = initialState(sd, sideV, n, fk);
       state.radar = computeRadar(state, START_YEAR);
       state.opening = metricsView(state);
       let counter = Number(this.storage.get(KEY_COUNTER) || 0) + 1;
@@ -1395,8 +1893,10 @@
         version: SAVE_VERSION, id: counter, created: new Date().toISOString(), state,
         dice: rollPool(state, 0), turns: [], ann: [], last: null, nextAnn: 1,
       };
+      const fx = FACTIONS[state.faction];
       const brief = [
-        `New campaign (seed ${sd}). You command ${names.player[0]} against ${names.rival[0]}. Month 1945-09, ERA I: First Indochina War.`,
+        `New campaign (seed ${sd}). You command ${names.player[0]} (${fx.name}, ${fx.tier} faction, ${fx.difficulty.toLowerCase()}) against ${names.rival[0]}. Month 1945-09, ERA I: First Indochina War.`,
+        `${fx.blurb}${fx.handoff ? ` Historical handoff: ${ymStr(turnOf(fx.handoff.ym[0], fx.handoff.ym[1]))} to ${FACTIONS[fx.handoff.to].name}.` : ''}`,
         'Each month: tap a die, then tap a section to commit it (tap a committed die to return it). Spend any, all or zero dice, then END TURN. Unspent dice ease exhaustion.',
       ];
       brief.forEach((text, i) => this.save.ann.push({ id: this.save.nextAnn++, turn: -1, ym: ymStr(0), ord: i,
@@ -1508,6 +2008,30 @@
       return advisorAllocation(this.save.state, this.save.dice);
     }
 
+    /** Point the envoys (DIPLOMACY dice) at one faction or patron, or 'auto'. */
+    setEnvoy(target) {
+      const s = this.save.state;
+      const [year, month] = turnToYm(s.turn);
+      ensureRel(s, year, month);
+      if (target !== 'auto' && !(s.rel.actors[target] && s.rel.actors[target].active)) {
+        throw new GameError(`no active faction or patron ${target}`);
+      }
+      s.rel.envoy = target;
+      this.persist();
+      return this.view();
+    }
+
+    /** Choose how an upcoming decision point is played: 'off' = go off-road if able, 'hist' = follow history. */
+    setStance(forkKey, stance) {
+      const s = this.save.state;
+      const forks = FORKS[factionKey(s)] || [];
+      if (!forks.some((f) => f.key === forkKey)) throw new GameError(`no decision point ${forkKey} for this faction`);
+      if (stance !== 'off' && stance !== 'hist') throw new GameError("stance must be 'off' or 'hist'");
+      ensurePlan(s).stance[forkKey] = stance;
+      this.persist();
+      return this.view();
+    }
+
     // ------------------------------------------------------------------ views
     feed(limit = 40) {
       const out = [];
@@ -1531,7 +2055,7 @@
 
     charts() {
       const s = this.save.state;
-      const o = s.opening || metricsView(initialState(s.seed, s.side, s.dice_count));
+      const o = s.opening || metricsView(initialState(s.seed, s.side, s.dice_count, s.faction_origin));
       const points = [{ i: 0, ym: 'start', label: `${ymStr(0)} (start)`, control: o.territorial_control,
         logistics: o.logistics_index, economy: o.economic_vitality, attrition: o.war_exhaustion, pips: 0, dice_used: 0, era: 'I' }];
       for (const h of this.save.turns) {
@@ -1557,6 +2081,7 @@
       const s = sv.state;
       const pool = this.pool();
       const [year, month] = turnToYm(s.turn);
+      ensureRel(s, year, month);
       const sections = sectionView(s).map((sec) => {
         const mine = pool.filter((d) => d.section === sec.key);
         const o = sectionOdds(sec.base, mine.map((d) => d.value));
@@ -1565,7 +2090,7 @@
       const names = factions(s, year);
       const score = s.score_n ? s.score_sum / s.score_n : compositeScore(s);
       return {
-        game: { id: sv.id, seed: s.seed, side: s.side, dice_count: s.dice_count, finished: s.finished,
+        game: { id: sv.id, seed: s.seed, side: s.side, faction: s.faction_origin || factionKey(s), dice_count: s.dice_count, finished: s.finished,
           final: s.final || null, persistent: Boolean(this.storage.persistent), save_warning: this.saveWarning },
         clock: { turn: s.turn, turn_number: s.turn + 1, ym: ymStr(s.turn), year, month, total_months: TOTAL_MONTHS,
           resolved: sv.turns.length, era: s.era, ...ERA_INFO[s.era] },
@@ -1574,6 +2099,9 @@
           settlement: s.flags.settlement, era2_outcome: s.flags.era2_outcome,
           us_intervention: Boolean(s.flags.us_intervention), intensity: r(s.intensity * 100, 1) },
         factions: { player: names.player[0], rival: names.rival[0] },
+        faction: { key: factionKey(s), origin: s.faction_origin || factionKey(s), name: factionOf(s).name,
+          tier: factionOf(s).tier, difficulty: factionOf(s).difficulty, bloc: factionOf(s).bloc, flag: flagNow(s),
+          origin_name: FACTIONS[s.faction_origin || factionKey(s)].name },
         metrics: metricsView(s),
         score: { value: r(score, 1), grade: grade(score) },
         pressure: Object.fromEntries(Object.entries(s.pressure).map(([k, v]) => [k, r(v, 3)])),
@@ -1584,6 +2112,8 @@
         last_resolution: sv.last,
         feed: this.feed(24),
         radar: s.radar || computeRadar(s, year),
+        plan: planView(s),
+        relations: relView(s),
       };
     }
   }
@@ -1592,7 +2122,7 @@
     Rng, rngFor, START_YEAR, START_MONTH, END_YEAR, END_MONTH, TOTAL_MONTHS, LAST_TURN, NO_REPEAT_MONTHS,
     turnToYm, ymStr, turnOf, eraOfYear, ERA_INFO, SECTIONS, SECTION_INFO, ODDS_RULES, MIN_DICE, MAX_DICE,
     DEFAULT_DICE, MAX_FAST_SIM_MONTHS, sectionOdds, STATUS_LABELS, STRUCTURE_LABELS, RADAR_AXES, SWANS, ANCHORS,
-    initialState, rollPool, sectionBase, control, factions, resolveMonth, advisorAllocation, computeRadar,
+    FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, ACTORS, PATRONS, REL_EVENTS, relView, planView, factionList, flagNow, initialState, rollPool, sectionBase, control, factions, resolveMonth, advisorAllocation, computeRadar,
     metricsView, grade, browserStorage, memoryStorage, Game, GameError,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

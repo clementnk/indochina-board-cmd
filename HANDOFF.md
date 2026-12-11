@@ -4,7 +4,60 @@
 **Status:** live at https://clementnk.github.io/indochina-board-cmd/
 * The game is now a static site in `docs/`, publishable on GitHub Pages the same way as ATC-WG-021226.
 * The Python/FastAPI server, `.venv`, launchers, requirements and old runtime data were deleted.
-* `scripts/verify_boardgame_sim.py` passes 113/113 checks.
+* `scripts/verify_boardgame_sim.py` passes 174/174 checks.
+
+## 0. Latest: dynamic relations (2026-12-11)
+
+* **Relations** (`state.rel`): every other active faction plus four patrons (Moscow, Beijing, Washington, Paris)
+  has a score toward the player.
+  * History shifts the scores (30 dated `REL_EVENTS`), and they drift back toward a historical baseline.
+  * DIPLOMACY dice send envoys: AUTO by default, or a target picked in the DIPLOMACY card. Successful ECONOMY dice
+    pay allied militias.
+  * Minor factions defect below −20 and are won over above +20.
+* **New UI:** the RELATIONS panel and the envoy selector. Patron flags were added (PRC, USSR and USA, simplified).
+* **Balance:**
+  * With zero dice, relations exactly track history (maximum gap 0).
+  * Advisor play holds 93–99% of enemy ops.
+  * A year of all-dice envoys takes the Pathet Lao from −60 to about +5 for the French.
+  * Scores are unchanged (advisor S, zero-dice B).
+* **Not done:** no browser check yet. NPC-to-NPC relations are not modeled; only relations toward the player are.
+
+## 0a. Command plan (faction agendas, off-road decision points, rival playbook) (2026-12-11)
+
+* **Script renumbering.** The new `docs/assets/js/02-factions.js` holds all the historical data, so the engine,
+  charts, cipher and app files are now `03-engine`, `04-charts`, `05-cipher` and `06-app`. `index.html` loads
+  them with `?v=6`.
+* **Agendas:** 39 dated objectives, 4–6 per faction.
+* **Decision points:** 13 off-road forks with a per-fork stance (GO OFF-ROAD / FOLLOW HISTORY).
+* **Rival playbook:** 27 historical rival operations (11 Western, 11 revolutionary, 5 regional in Era III). Intel
+  arrives 3 months ahead, the op month is a dice contest on the counter section, and the rival adapts and
+  improvises off the historical path.
+* **New UI:** the COMMAND PLAN panel, section badges (⚠ op this month, ★ objective) and `[INTEL]` dispatches.
+* **Balance:**
+  * In every faction campaign, the advisor holds 93% of enemy ops and zero-dice play holds 8%.
+  * Early ceasefire in Era I is 3% a month before 1953-06, so settlements now land in 1953–54 instead of 1950–53.
+  * Under advisor play, Viet Minh and French Union scores are unchanged (S).
+* **Not done:**
+  * There is no in-browser check of the new panel yet.
+  * Era III has rival ops but no faction agendas or forks.
+  * Template `01-templates.js:1293` ("false [FACTION_B] passes") reads badly with names like "the Viet Minh
+    command". This predates this pass.
+
+## 0b. Playable historical factions with flags (2026-12-11)
+
+* NEW GAME now offers 8 factions instead of two sides:
+  * Revolutionary bloc: Viet Minh → DRV, Southern resistance → NLF (minor), Lao Issara → Pathet Lao (minor).
+  * Western-aligned bloc: French Union, State of Vietnam → RVN, Cao Dai army (minor), Hoa Hao militia (minor),
+    Kingdom of Laos (minor).
+* Each faction has an inline SVG flag (shown in the header and the picker), its own dispatch names, opening
+  offsets, section edges and a power modifier. Some have historical handoffs to the State of Vietnam in 1956:
+  the French Union and Hoa Hao in April, the Cao Dai in February.
+* Measured war-era averages (4 seeds, through 1975), advisor/hold:
+  * Viet Minh 72.2/47.3 and French Union 70.2/47.4;
+  * Hard factions 68–70 / 44–46;
+  * Very hard factions 65.5–68.4 / 41.6–44.0.
+* Old saves load as the bloc's default faction (no `SAVE_VERSION` bump).
+* Not done: the flags have not been checked by eye in a real browser yet.
 
 ## 1. What changed in this pass
 
@@ -35,7 +88,7 @@ the Start Menu shortcuts are gone too. The leftover `data/` folder in this repo 
 
 ## 2. Verified state (what was actually run)
 
-Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 113/113 checks passed** (about 1.5 s).
+Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 174/174 checks passed** (about 13 s).
 It uses Python 3.15 (stdlib only) and Node 26. Nothing else was run: no browser, no Playwright and no server.
 
 * **Lean repo:** the repo holds only `docs/`, the two scripts, the docs files and `.gitignore`. There are no
@@ -72,7 +125,7 @@ It uses Python 3.15 (stdlib only) and Node 26. Nothing else was run: no browser,
    * touch tooltips on the charts;
    * the NEW GAME dialog;
    * that a reload restores the game.
-3. **Balance.** Tune `sectionEffect`, `theaterDynamics` and `rivalTarget` in `02-engine.js`. The harness's
+3. **Balance.** Tune `sectionEffect`, `theaterDynamics` and `rivalTarget` in `03-engine.js`. The harness's
    campaign table shows the effect of each change.
 
 ## 4. Quick commands

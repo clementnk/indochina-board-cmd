@@ -105,6 +105,11 @@ img, svg { max-width: 100%; }
   overflow-wrap: anywhere;
 }
 .status-line b { color: var(--accent); font-weight: 600; }
+.status-row { display: flex; align-items: flex-start; gap: 8px; }
+.status-row .status-line { flex: 1 1 auto; min-width: 0; }
+.status-flag { flex: none; margin-top: 6px; line-height: 0; }
+.flag { display: inline-block; width: 30px; height: 20px; border: 1px solid var(--line-2); border-radius: 2px; vertical-align: middle; }
+.flag-hdr { width: 33px; height: 22px; }
 
 /* ---------------------------------------------------------------- layout */
 .board {
@@ -207,6 +212,60 @@ img, svg { max-width: 100%; }
 .tag.event { color: var(--log); border-color: #20456f; }
 .tag.swan { color: #111; background: var(--swan); border-color: var(--swan); }
 .tag.brief { color: var(--accent); border-color: #5c4519; }
+.tag.intel { color: var(--user); border-color: #5c4519; }
+
+/* ---------------------------------------------------------------- command plan */
+.plan { display: flex; flex-direction: column; gap: 10px; }
+.plan-block { display: flex; flex-direction: column; gap: 6px; }
+.plan-head { margin: 0; font: 700 10.5px var(--mono); color: var(--faint); letter-spacing: .08em; }
+.plan-item { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; background: var(--panel-2); min-width: 0; }
+.plan-item.urgent { border-color: var(--bad); }
+.plan-item.fork { border-color: #5c4519; }
+.plan-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; font: 12.5px/1.3 var(--mono); }
+.plan-when { color: var(--accent); font-size: 11.5px; }
+.plan-text, .plan-hint, .plan-recent { margin: 4px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--text-2); }
+.plan-hint b { color: var(--text); }
+.plan-recent { color: var(--muted); font: 11.5px/1.4 var(--mono); }
+.goals { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.goal { display: flex; justify-content: space-between; gap: 8px; font: 11.5px/1.35 var(--mono); color: var(--text-2); }
+.goal-now { color: var(--muted); }
+.goal.met, .goal.met .goal-now { color: var(--good); }
+.stance { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 6px; }
+.stance-btn { white-space: normal; text-align: left; line-height: 1.25; }
+.stance-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.chip { display: inline-block; font: 10.5px/1.3 var(--mono); padding: 1px 6px; border: 1px solid var(--line-2); border-radius: 10px; color: var(--text-2); }
+.chip-threat { color: #fff; background: #7a2323; border-color: var(--bad); }
+.chip-intel { color: var(--user); border-color: #5c4519; }
+.chip-orders { color: var(--accent); border-color: #5c4519; }
+.chip-adapt { color: var(--war); border-color: #3e3870; }
+.sec-badges { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 6px; }
+.sec.threat { border-color: var(--bad); }
+.sec-envoy { display: flex; align-items: center; gap: 8px; padding: 0 10px 8px; font: 11.5px var(--mono); color: var(--muted); }
+.sec-envoy .input { flex: 1 1 auto; min-width: 0; font-size: 12.5px; }
+
+/* ---------------------------------------------------------------- relations */
+.rel { display: flex; flex-direction: column; gap: 6px; }
+.rel-row {
+  display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; grid-template-areas: "flag name status" "bar bar score" "tags tags tags";
+  align-items: center; gap: 4px 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2);
+}
+.rel-row .flag-rel { grid-area: flag; width: 30px; height: 20px; }
+.rel-name { grid-area: name; font: 12.5px/1.25 var(--mono); color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.rel-kind { display: block; font-size: 10.5px; color: var(--faint); }
+.rel-status { grid-area: status; font: 700 10.5px var(--mono); letter-spacing: .04em; }
+.st-allied { color: var(--good); }
+.st-friendly { color: #8fd3a8; }
+.st-neutral { color: var(--muted); }
+.st-hostile { color: #f0a070; }
+.st-at-war { color: var(--bad); }
+.rel-bar { grid-area: bar; position: relative; height: 6px; background: #0a0c0f; border-radius: 3px; overflow: hidden; }
+.rel-bar::after { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: var(--line-2); }
+.rel-bar i { position: absolute; top: 0; bottom: 0; }
+.rel-bar i.pos { background: var(--good); }
+.rel-bar i.neg { background: var(--bad); }
+.rel-score { grid-area: score; font: 11.5px var(--mono); color: var(--text-2); text-align: right; min-width: 3ch; }
+.rel-tags { grid-area: tags; display: flex; flex-wrap: wrap; gap: 4px; }
+.rel-tags:empty { display: none; }
 .cipher-on .ann-text { cursor: pointer; }
 .ann-text.masked { color: var(--muted); font-family: var(--mono); font-size: 12.5px; }
 .btn-more { margin-top: 10px; width: 100%; }
@@ -280,6 +339,16 @@ img, svg { max-width: 100%; }
   min-height: var(--tap); width: 100%; padding: 8px 10px; background: #0a0c0f; border: 1px solid var(--line-2);
   border-radius: var(--radius); color: var(--text);
 }
+.fac-list { display: flex; flex-direction: column; gap: 6px; }
+.radio.fac { align-items: flex-start; padding: 8px 10px; }
+.radio.fac input { margin-top: 2px; }
+.flag-pick { flex: none; width: 36px; height: 24px; margin-top: 1px; }
+.fac-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fac-name { font: 700 13px/1.25 var(--mono); color: var(--text); }
+.fac-meta { font: 11px/1.3 var(--mono); color: var(--muted); }
+.fac-meta .tier-major { color: var(--accent); }
+.fac-meta .tier-minor { color: var(--war); }
+.fac-blurb { font-size: 12px; line-height: 1.35; color: var(--text-2); }
 .dialog-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px; }
 .toast {
   position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%) translateY(20px); z-index: 60;
@@ -324,6 +393,8 @@ body.busy .btn-end, body.busy .hdr-actions .btn { opacity: .55; pointer-events: 
   .results { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; }
   .res b { font-size: 10.5px; }
   .seg-btn { padding: 4px 6px; }
+  .flag-pick { width: 30px; height: 20px; }
+  .radio.fac { gap: 8px; padding: 6px 8px; }
 }
 
 /* ---------------------------------------------------------------- tablets */
