@@ -57,7 +57,7 @@ def verify_lean() -> None:
     rel = sorted(p.relative_to(ROOT).as_posix() for p in tracked_files())
     print("      files: " + ", ".join(rel))
     allowed = re.compile(r"^(AGENTS\.md|CLAUDE\.md|HANDOFF\.md|README\.md|\.gitignore|"
-                         r"scripts/(verify_boardgame_sim\.py|engine_harness\.js)|"
+                         r"scripts/(verify_boardgame_sim\.py|engine_harness\.js|build_map\.py)|"
                          r"docs/(\.nojekyll|index\.html|manifest\.json|assets/(icon-(180|512)\.png|css/style\.css|"
                          r"js/0[1-9]-[a-z]+\.js)))$")
     extra = [r for r in rel if not allowed.match(r)]
@@ -162,7 +162,6 @@ def verify_flow(h: dict) -> None:
     check(z["results"] == 5, "every section resolved against its live probability")
     check({"territorial_control", "logistics_index", "diplomatic_clout", "economic_vitality", "war_exhaustion",
            "volatility"} <= set(z["metricKeys"]), "core theater metrics updated")
-    check(z["radar"] == [11, 11], "11-axis radar updated")
     for x in anns:
         print(f"      {x['kind']:<10} {x.get('template_id') or '-':<5} {x['text']}")
     t = f["alloc_turn"]
@@ -292,8 +291,9 @@ def verify_flow(h: dict) -> None:
           "the backlog lists pending items soonest first (Operation Lea, 2 months out, counter MILITARY)", json.dumps(bl))
     u = h["ui"]
     check(u["esc"] == "&lt;b a=&quot;x&quot;&gt;&amp;&#39;", "HTML escaping helper", u["esc"])
-    check(u["cipherLen"] and u["cipherSpaces"] and u["cipherDeterministic"],
-          "CIPHER noise keeps length, whitespace and is deterministic")
+    mp = h["map"]
+    check(mp["viewBox"] and mp["size"] > 20000 and mp["parallel"] and mp["threat"],
+          "hex theater map renders (real-geography hexes, 17th parallel, threat marker)", json.dumps({k: mp[k] for k in ("viewBox", "size")}))
     print(f"      harness elapsed {h['elapsed_ms']} ms")
 
 
@@ -353,7 +353,7 @@ def verify_frontend() -> None:
     check("min-height: 52px" in css and "position: sticky" in css and "END TURN → NEXT MONTH" in html,
           "prominent sticky END TURN → NEXT MONTH button")
     for label in ("NEW GAME", "1Q FAST-SIM", "1Y FAST-SIM", "stMonth", "stEra", "stTurn", "stControl", "stEconomy",
-                  'id="tray"', 'id="sections"', 'id="lineChart"', 'id="radarChart"', "CIPHER: OFF",
+                  'id="tray"', 'id="sections"', 'id="lineChart"',
                   'role="tablist"', 'id="paneBoard"', 'id="paneBacklog"', 'id="paneRelations"', 'id="paneLog"', 'id="paneStats"',
                   'id="boardMap"', 'id="newsOverlay"', 'id="backlog"', 'id="heroes"', 'id="heroRoster"'):
         check(label in html, f"page has {label}")

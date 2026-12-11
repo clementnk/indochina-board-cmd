@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-title" content="BOARD_CMD">
   <link rel="manifest" href="./manifest.json">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png">
-  <link rel="stylesheet" href="./assets/css/style.css?v=8">
+  <link rel="stylesheet" href="./assets/css/style.css?v=9">
 </head>
 <body>
   <a class="skip" href="#tray">Skip to dice tray</a>
@@ -121,7 +121,6 @@
       <div class="panel">
         <div class="panel-head">
           <h2 class="panel-title" id="feedTitle">EVENT LOG</h2>
-          <button class="btn btn-small btn-toggle" id="btnCipher" type="button" aria-pressed="false" title="Scramble dispatches until tapped or hovered">[ CIPHER: OFF ]</button>
         </div>
         <div class="results" id="results" aria-label="Last month's section results"></div>
         <div class="feed" id="feed" role="log" aria-live="polite"></div>
@@ -145,26 +144,6 @@
           <svg class="chart" id="lineChart" role="img" aria-label="Campaign line chart of control, logistics, economy and attrition with dice-intervention markers"></svg>
           <div class="tip" id="chartTip" hidden></div>
         </div>
-        <details class="table-view">
-          <summary>Table view</summary>
-          <div class="table-scroll"><table id="chartTable"></table></div>
-        </details>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <h2 class="panel-title">STRATEGIC POWER RADAR</h2>
-          <span class="panel-meta">11 axes</span>
-        </div>
-        <div class="legend" id="radarLegend"></div>
-        <div class="radar-wrap" id="radarWrap">
-          <svg class="radar" id="radarChart" role="img" aria-label="Eleven-axis strategic power radar, player versus rival"></svg>
-          <div class="tip" id="radarTip" hidden></div>
-        </div>
-        <details class="table-view">
-          <summary>Table view</summary>
-          <div class="table-scroll"><table id="radarTable"></table></div>
-        </details>
       </div>
 
       <div class="panel panel-wide">
@@ -227,11 +206,10 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <!-- Classic scripts, loaded in numeric order, sharing window.BC. Works on GitHub Pages and from file://. -->
-  <script src="./assets/js/01-templates.js?v=8"></script>
-  <script src="./assets/js/02-factions.js?v=8"></script>
-  <script src="./assets/js/03-engine.js?v=8"></script>
-  <script src="./assets/js/04-charts.js?v=8"></script>
-  <script src="./assets/js/05-cipher.js?v=8"></script>
-  <script src="./assets/js/06-app.js?v=8"></script>
+  <script src="./assets/js/01-templates.js?v=9"></script>
+  <script src="./assets/js/02-factions.js?v=9"></script>
+  <script src="./assets/js/03-engine.js?v=9"></script>
+  <script src="./assets/js/04-charts.js?v=9"></script>
+  <script src="./assets/js/05-app.js?v=9"></script>
 </body>
 </html>

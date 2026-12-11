@@ -1,4 +1,4 @@
-// INDOCHINA-2025 // BOARD_CMD — 06-app.js
+// INDOCHINA-2025 // BOARD_CMD — 05-app.js
 // UI controller: tabs (Board / Backlog / Factions / Log / Stats), theater map, dice tray with hero D20s, sections,
 // END TURN, the turn-start news popup, fast-sim, backlog, relations, heroes, event log, telemetry, new-game dialog.
 // Runs entirely in the browser against BC.engine.Game (saved to localStorage); no server, no network.
@@ -6,8 +6,7 @@
   'use strict';
   const BC = root.BC;
   const { Game } = BC.engine;
-  const { esc, renderLegend, renderLineChart, renderRadar, renderBoardMap, flagSvg } = BC.charts;
-  const { applyCipher, loadCipherPref, saveCipherPref } = BC.cipher;
+  const { esc, renderLegend, renderLineChart, renderBoardMap, flagSvg } = BC.charts;
 
   const $ = (id) => document.getElementById(id);
   const SECTION_ORDER = BC.engine.SECTIONS;
@@ -22,7 +21,7 @@
     chart: null,
     selected: null,     // die_id currently picked up (d6 or hero d20)
     range: '24',
-    cipher: loadCipherPref(),
+    dirty: new Set(),   // tabs whose content must be re-rendered when shown
     busy: false,
     feedLimit: 24,
     tab: 'board',
@@ -103,7 +102,6 @@
     };
   }
   function renderMap() {
-    if (S.tab !== 'board') return;
     renderBoardMap($('boardMap'), mapData());
   }
 
@@ -143,7 +141,7 @@
     $('trayMeta').textContent = `${v.clock.ym} · ${v.dice.length}d6 · Σ${total}${v.hero_dice.length ? ` · ${v.hero_dice.length} hero d20` : ''}`;
     $('trayHint').textContent = S.selected
       ? 'Die picked up: tap a section to commit it (or tap the die again to put it down).'
-      : 'Tap a die, then tap a section. Gold D20s are your heroes: +1% per 2 points, +5% in their specialty, 20 cannot fail, 1 exposes them.';
+      : 'Tap a die, then tap a section. Gold D20s are your heroes: they work in any section (best in their own, see below).';
   }
 
   function renderHeroStrip() {
@@ -158,9 +156,22 @@
       const where = die && die.section ? `on ${secLabel(die.section)} (+${h.bonus}%)` : 'in reserve';
       return `<div class="hero-chip bloc-${esc(bloc)}" title="${esc(h.bio)}">`
         + `<span class="token" aria-hidden="true">${esc(initials(h.name))}<i class="tok-g">${h.gender === 'f' ? '♀' : '♂'}</i>${h.origin === 'foreign' ? '<i class="tok-o">🌐</i>' : ''}</span>`
-        + `<span class="hero-txt"><b>${esc(h.name)}</b><span>${esc(h.role)} · ${esc(h.spec)}</span>`
-        + `<span class="hero-st">d20 ${die ? die.value : '—'} · ${esc(where)} · risk ${fmt(h.risk)}%</span></span></div>`;
+        + `<span class="hero-txt"><b>${esc(h.name)}</b><span>${esc(h.role)}</span>`
+        + `<span class="hero-use">${heroUse(h)}</span>`
+        + `<span class="hero-st">d20 ${die ? die.value : '—'} · ${esc(where)} · risk ${fmt(h.risk)}%/mo</span></span></div>`;
     }).join('');
+  }
+
+  /** How a hero's die works this month, in one line: any section, the specialty bonus, the special rolls. */
+  function heroUse(h) {
+    const v = h.die ? h.die.value : null;
+    const sec = S.view.sections.find((x) => x.key === h.spec);
+    const spec = `<b>${esc(sec ? sec.label : h.spec)}</b>`;
+    if (v === null) return `Die usable in <b>any section</b>; best in ${spec} (+5%).`;
+    if (v === 1) return `Rolled a 1: no bonus anywhere and a high risk if committed. Keep in reserve.`;
+    const any = Math.floor(v / 2);
+    const sure = v === 20 ? ' A 20: the section it joins <b>cannot fail</b>.' : '';
+    return `Die usable in <b>any section</b>: +${any}% anywhere, <b>+${any + 5}%</b> in ${spec}.${sure}`;
   }
 
   /** Badges on a section: an enemy operation to counter (this month or soon), and open objectives it serves. */
@@ -244,9 +255,7 @@
     renderHeroStrip();
     renderSections();
     renderEndbar();
-    renderBacklog();
-    renderRelations();
-    renderHeroRoster();
+    renderBacklogBadge();
   }
 
   // ---------------------------------------------------------------------------------------------- backlog
@@ -257,12 +266,14 @@
     return `<li class="goal${g.met ? ' met' : ''}"><span>${esc(g.label)} ${esc(g.op)} ${esc(g.target)}</span>`
       + `<span class="goal-now">now ${fmt(g.now)}${g.met ? ' ✓' : ''}</span></li>`;
   }
-  function renderBacklog() {
-    const items = S.view.backlog;
-    const urgent = items.filter((x) => x.months <= 1 && x.kind !== 'era').length;
+  function renderBacklogBadge() {
+    const urgent = S.view.backlog.filter((x) => x.months <= 1 && x.kind !== 'era').length;
     const badge = $('backlogBadge');
     badge.hidden = !urgent;
     badge.textContent = String(urgent);
+  }
+  function renderBacklog() {
+    const items = S.view.backlog;
     const rec = S.view.plan.record;
     $('backlogMeta').textContent = `${items.length} open · orders ${rec.met}✓ ${rec.failed}✗ · ops ${rec.repelled} held ${rec.lost} lost · ${rec.off} off-road`
       + (S.view.plan.off_path ? ' · OFF THE HISTORICAL PATH' : '');
@@ -337,12 +348,16 @@
     const card = (h) => `<div class="hero-card st-${esc(h.status)}">`
       + `<span class="token big" aria-hidden="true">${esc(initials(h.name))}<i class="tok-g">${h.gender === 'f' ? '♀' : '♂'}</i>${h.origin === 'foreign' ? '<i class="tok-o">🌐</i>' : ''}</span>`
       + `<div class="hero-body"><b>${esc(h.name)}</b><span class="hero-role">${esc(h.role)}${h.origin === 'foreign' ? ` · from ${esc(h.nation)}` : ''}</span>`
-      + `<span class="hero-meta">Specialty ${esc(h.spec)} · ${h.status === 'active' ? `serving since ${esc(h.joined)}, until ${esc(h.until)} · risk ${fmt(h.risk)}%/mo` : h.status === 'lost' ? `LOST ${esc(h.left)}: ${esc(h.fate)}` : `left ${esc(h.left)}`}</span>`
+      + `<span class="hero-meta">Best section ${esc(h.spec)} · ${h.status === 'active' ? `serving since ${esc(h.joined)}, until ${esc(h.until)} · risk ${fmt(h.risk)}%/mo` : h.status === 'lost' ? `LOST ${esc(h.left)}: ${esc(h.fate)}` : `left ${esc(h.left)}`}</span>`
       + `<span class="hero-bio">${esc(h.bio)}</span></div></div>`;
     $('heroRoster').innerHTML = (hv.active.length ? `<h3 class="plan-head">SERVING</h3>${hv.active.map(card).join('')}` : '<p class="hint">No heroes serving right now.</p>')
       + (hv.gone.length ? `<h3 class="plan-head">GONE</h3>${hv.gone.slice().reverse().map(card).join('')}` : '')
-      + '<p class="plan-recent">Each hero rolls a D20 every month. Committed to a section it adds 1% per 2 points (+5% in the specialty); a 20 cannot fail; a 1 gives nothing and exposes the hero. '
-      + 'Committed heroes can be killed, captured or fall from grace (about 1.5% a month in wartime MILITARY/COVERT), and a successful enemy operation may hit one.</p>';
+      + '<div class="hero-help"><b>How hero dice work</b><ul>'
+      + '<li>Each serving hero rolls a gold <b>D20</b> every month. Tap it, then tap <b>any section</b> to commit it, like a normal die.</li>'
+      + '<li>It adds <b>+1% per 2 points</b> to that section, plus <b>+5%</b> in the hero\'s best section (MILITARY, LOGISTICS, DIPLOMACY, COVERT or ECONOMY).</li>'
+      + '<li>A <b>20</b> means the section cannot fail. A <b>1</b> gives nothing and exposes the hero.</li>'
+      + '<li>Committed heroes can be killed, captured or fall from grace (about 1.5% a month in wartime MILITARY/COVERT, far more on a 1). Heroes left in reserve are almost safe.</li>'
+      + '<li>Up to 3 serve at once; they arrive and leave on their historical dates.</li></ul></div>';
   }
 
   // ---------------------------------------------------------------------------------------------- log
@@ -386,17 +401,10 @@
     $('feed').innerHTML = groups.map((g, gi) => {
       const head = g.turn < 0 ? `BRIEFING · ${g.ym}` : `${g.ym} · RESOLVED${gi === 0 ? ' · LATEST' : ''}`;
       return `<article class="month${gi === 0 ? ' latest' : ''}"><h3 class="month-head">${esc(head)}</h3>${
-        g.items.map((it) => `<p class="ann">${tagFor(it)}<span class="ann-text" data-cipher-id="ann-${it.id}" data-raw-text="${esc(it.text)}">${esc(it.text)}</span></p>`).join('')
+        g.items.map((it) => `<p class="ann">${tagFor(it)}<span class="ann-text">${esc(it.text)}</span></p>`).join('')
       }</article>`;
     }).join('') || '<p class="hint">No dispatches yet.</p>';
     $('btnMore').disabled = items.length < S.feedLimit;
-    document.body.classList.toggle('cipher-on', S.cipher);
-    applyCipher($('feed'), S.cipher);
-  }
-  function renderCipherButton() {
-    const b = $('btnCipher');
-    b.setAttribute('aria-pressed', String(S.cipher));
-    b.textContent = S.cipher ? '[ CIPHER: ON ]' : '[ CIPHER: OFF ]';
   }
 
   // ---------------------------------------------------------------------------------------------- stats
@@ -426,8 +434,7 @@
     if (!S.view || S.tab !== 'stats') return;
     S.chart = S.chart || S.game.charts();
     renderLegend($('chartLegend'), S.chart.series);
-    renderLineChart($('lineChart'), $('chartTip'), S.chart, { range: S.range, tableEl: $('chartTable') });
-    renderRadar($('radarChart'), $('radarTip'), S.view.radar, { legendEl: $('radarLegend'), tableEl: $('radarTable') });
+    renderLineChart($('lineChart'), $('chartTip'), S.chart, { range: S.range });
   }
 
   // ---------------------------------------------------------------------------------------------- tabs
@@ -443,9 +450,17 @@
       if (t === name && focus) btn.focus();
     }
     store.set(TAB_KEY, name);
+    renderTabContent(name);
+  }
+  /** Hidden tabs are rendered only when shown (and only if something changed since). */
+  function renderTabContent(name) {
+    if (!S.view || !S.dirty.has(name)) return;
+    S.dirty.delete(name);
     if (name === 'board') renderMap();
-    if (name === 'stats') drawCharts();
-    if (name === 'log') applyCipher($('feed'), S.cipher);
+    else if (name === 'backlog') renderBacklog();
+    else if (name === 'relations') { renderRelations(); renderHeroRoster(); }
+    else if (name === 'log') { renderResults(); renderFeed(); }
+    else if (name === 'stats') { renderMetrics(); drawCharts(); }
   }
 
   // ---------------------------------------------------------------------------------------------- turn-start news
@@ -521,21 +536,19 @@
     if (S.selected && !ids.includes(S.selected)) S.selected = null;
     renderHeader();
     renderBoard();
-    renderMap();
-    if (!full) return;
-    S.chart = null;
-    S.feedLimit = 24;
-    renderResults();
-    renderFeed();
-    renderMetrics();
-    drawCharts();
-    if (flash) {
-      for (const id of ['results', 'feed']) {
-        const el = $(id);
-        el.classList.remove('flash');
-        void el.offsetWidth;
-        el.classList.add('flash');
-      }
+    // Small edits (die taps) only touch the board and the backlog/relations; a new month touches everything.
+    ['backlog', 'relations'].forEach((t) => S.dirty.add(t));
+    if (full) {
+      S.chart = null;
+      S.feedLimit = 24;
+      ['board', 'log', 'stats'].forEach((t) => S.dirty.add(t));
+    }
+    renderTabContent(S.tab);
+    if (flash && S.tab === 'log') {
+      const el = $('feed');
+      el.classList.remove('flash');
+      void el.offsetWidth;
+      el.classList.add('flash');
     }
   }
 
@@ -620,6 +633,26 @@
   function loadOlder() {
     S.feedLimit += 60;
     renderFeed();
+  }
+
+  // ---------------------------------------------------------------------------------------------- 3D press feedback
+  // :active alone is too brief on phones: keep a `pressing` class for at least 140 ms so every tap shows the button
+  // travelling down and springing back.
+  function bindPress() {
+    const SEL = 'button, .die, .sec-hit, .radio';
+    const release = (el) => {
+      const left = Math.max(0, 140 - (Date.now() - (el._pressAt || 0)));
+      setTimeout(() => el.classList.remove('pressing'), left);
+    };
+    document.addEventListener('pointerdown', (ev) => {
+      const el = ev.target.closest && ev.target.closest(SEL);
+      if (!el || el.disabled) return;
+      el._pressAt = Date.now();
+      el.classList.add('pressing');
+      const up = () => { release(el); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', up); };
+      document.addEventListener('pointerup', up);
+      document.addEventListener('pointercancel', up);
+    }, { passive: true });
   }
 
   // ---------------------------------------------------------------------------------------------- new game dialog
@@ -714,13 +747,6 @@
     $('newOverlay').addEventListener('click', (ev) => { if (ev.target === $('newOverlay')) closeNew(); });
     $('btnNewsClose').addEventListener('click', closeNews);
     $('newsOverlay').addEventListener('click', (ev) => { if (ev.target === $('newsOverlay')) closeNews(); });
-    $('btnCipher').addEventListener('click', () => {
-      S.cipher = !S.cipher;
-      saveCipherPref(S.cipher);
-      renderCipherButton();
-      document.body.classList.toggle('cipher-on', S.cipher);
-      applyCipher($('feed'), S.cipher);
-    });
     for (const b of $('rangeSeg').querySelectorAll('.seg-btn')) {
       b.addEventListener('click', () => {
         S.range = b.dataset.range;
@@ -762,7 +788,6 @@
     if ('ResizeObserver' in root) {
       const ro = new ResizeObserver(onResize);
       ro.observe($('chartWrap'));
-      ro.observe($('radarWrap'));
     } else {
       root.addEventListener('resize', onResize);
     }
@@ -771,7 +796,11 @@
   function boot() {
     renderFactionPicker();
     bind();
-    renderCipherButton();
+    bindPress();
+    // Small edits are saved a moment later; make sure they land if the page is closed or hidden.
+    const flush = () => { if (S.game) S.game.flush(); };
+    root.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
     try {
       S.game = new Game();
       S.tab = TABS.includes(store.get(TAB_KEY)) ? store.get(TAB_KEY) : 'board';

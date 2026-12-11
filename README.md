@@ -31,9 +31,13 @@ repo and double-click `docs/index.html`. On a phone, use "Add to Home Screen" to
 The game is laid out like a tabletop board, with five tabs (a bottom bar on phones, a top bar on desktop):
 
 * **BOARD** holds:
-  * the **theater map**: a stylized board of Vietnam, Laos and Cambodia. Each region shows who controls it (a
-    flag marker or a CONTEST marker), wooden-block counters for the forces there, and the front line or
-    partition parallel. Enemy operations due this month are flagged on the front;
+  * the **theater map**: a hex board of Vietnam, Laos and Cambodia built from real geography, so the hex shape
+    follows the real coastline and borders and each hex is colored by the real terrain under it.
+    * Vietnam is split into eight bands from north to south. Each band shows who controls it (a flag marker or a
+      CONTEST marker) and wooden-block counters for the forces there.
+    * The front line or partition parallel is drawn at its true latitude, and enemy operations due this month are
+      flagged on it.
+    * The board lies tilted on the table; tap ENLARGE for a flatter, bigger view;
   * your **dice tray**, with your heroes' gold D20s;
   * the five **sections**;
   * the **END TURN** bar.
@@ -43,7 +47,7 @@ The game is laid out like a tabletop board, with five tabs (a bottom bar on phon
   happens if you don't. The tab shows a red count of items due within a month.
 * **FACTIONS**: relations with every other faction and patron, and your heroes (serving and gone).
 * **LOG**: the full history of dispatches, month by month.
-* **STATS**: the campaign timeline, the 11-axis power radar and every metric.
+* **STATS**: the campaign timeline and every metric.
 
 **News every turn.** When a month ends, a news popup shows the results of the five sections and the month's
 dispatches as event cards (enemy operations, orders, decision points, heroes, relations, history, black swans). It
@@ -56,8 +60,9 @@ foreign: for example Vo Nguyen Giap, Nguyen Thi Dinh, Wilfred Burchett, Jean de 
 Galard, Edward Lansdale, Ngo Quang Truong or Souvanna Phouma. After 1976 they are unnamed archetypes, such as the
 reform economist, the port tycoon or the returnee tech founder.
 
-* Each month each hero rolls a **gold D20**. Commit it to a section like a die. It adds **+1% per 2 points**, and
-  **+5%** in the hero's specialty.
+* Each month each hero rolls a **gold D20**. Its die can be committed to **any of the five sections**, like a
+  normal die. It adds **+1% per 2 points** there, and **+5% more** in the hero's best section. Each hero card
+  spells out this month's numbers, for example "+7% anywhere, +12% in MILITARY".
 * A **20** means the section cannot fail. A **1** gives nothing and exposes the hero.
 * **Heroes can be lost.** A committed hero can be killed, wounded, captured, exiled or fall from grace. The risk is
   about 1.5% a month in wartime MILITARY or COVERT, and much more on a natural 1. A successful enemy operation may
@@ -140,9 +145,9 @@ Keyboard: keys `1`–`5` commit your picked-up (or highest free) die to a sectio
 | `docs/assets/js/01-templates.js` | 175 parameterized dispatch templates and the era lexicon |
 | `docs/assets/js/02-factions.js` | Historical data: factions, agendas, decision points, the rival's playbook, relations, heroes |
 | `docs/assets/js/03-engine.js` | Game engine: calendar, dice and odds, theater dynamics, status machine, black swans, anchors, command plan, radar, score, saves |
-| `docs/assets/js/04-charts.js` | SVG campaign line chart, 11-axis Strategic Power Radar and faction flags |
-| `docs/assets/js/05-cipher.js` | Optional CIPHER scrambling of the dispatch feed |
-| `docs/assets/js/06-app.js` | UI controller: tabs, map, tray, news popup, backlog, factions, log, stats |
+| `docs/assets/js/04-charts.js` | Campaign line chart, the hex theater map (real geography) and faction flags |
+| `docs/assets/js/05-app.js` | UI controller: tabs, map, tray, news popup, backlog, factions, log, stats |
+| `scripts/build_map.py` | One-off builder of the hex map data from Natural Earth (public domain) |
 | `docs/assets/css/style.css` | Mobile-first styles (360 px phones up to desktop) |
 | `docs/manifest.json`, `docs/assets/icon-*.png` | Installable web-app metadata |
 | `scripts/verify_boardgame_sim.py` | Verification: repo, layout and Pages checks, plus a headless engine run |

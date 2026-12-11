@@ -4,9 +4,42 @@
 **Status:** live at https://clementnk.github.io/indochina-board-cmd/
 * The game is now a static site in `docs/`, publishable on GitHub Pages the same way as ATC-WG-021226.
 * The Python/FastAPI server, `.venv`, launchers, requirements and old runtime data were deleted.
-* `scripts/verify_boardgame_sim.py` passes 192/192 checks.
+* `scripts/verify_boardgame_sim.py` passes 189/189 checks.
 
-## 0. Latest: tabletop UI, turn news, backlog, heroes (2026-12-11)
+## 0. Latest: hex map, 3D UI, trims and optimization (2026-12-11)
+
+* **Hex theater map built from real geography** (`scripts/build_map.py` → `MAP_HEX` in `04-charts.js`):
+  * 811 hexes for Vietnam, 562 for Laos and 427 for Cambodia, assigned by sampling the Natural Earth 10 m outlines.
+  * Vietnam's hexes are colored from the Natural Earth HR shaded relief.
+  * The 17th parallel and the other partition lines sit at their true latitude.
+  * The map is drawn as raised 2.5D tiles on a tilted board.
+  * Inputs were downloaded to the job temp folder, not the repo. The script's docstring has the URLs.
+  * An intermediate raster-map attempt was replaced, at the user's request, before shipping; nothing of it remains.
+* **2.5D / 3D UI:**
+  * Buttons are slabs with a darker base. A tap pushes them down (`bindPress` holds `pressing` for ≥ 140 ms, so
+    phones show it).
+  * Panels, sections, hero cards and tabs are raised tiles; the stats boxes are inset.
+  * News cards deal in with a short tilt animation. All motion respects reduced-motion.
+* **Hero explanations:** each hero card says this month's numbers ("Die usable in any section: +7% anywhere,
+  +12% in MILITARY", or what a 1 or a 20 means). The FACTIONS tab has a "How hero dice work" box.
+* **Removed as low-impact:**
+  * the CIPHER scrambler (`05-cipher.js` deleted; `06-app.js` is now `05-app.js`);
+  * the 11-axis radar (engine and UI);
+  * the chart table views;
+  * the unused `view().unassigned`.
+* **Optimized:**
+  * hidden tabs render lazily;
+  * die-tap saves are debounced (they used to write the whole save, up to about 0.9 MB, to localStorage on every
+    tap);
+  * the map's static layer is built once (about 90 paths) and only a ~14 KB overlay changes per turn.
+* **Verified:**
+  * The verifier passes 189/189. The radar and cipher checks were removed, and a hex-map render check was added.
+  * The in-browser functional script passed 23/23 with no JS errors. It covered press feedback, the hex layer
+    built once, hero die commit/return, envoy, END TURN news, lazy tabs, stance, fast-sim news, and a NEW GAME as
+    the Kingdom of Laos.
+  * Screenshots were taken at 390 px and 1400 px, in Eras I, II and III.
+
+## 0a. Tabletop UI, turn news, backlog, heroes (2026-12-11)
 
 * **New UI:**
   * Five tabs: BOARD, BACKLOG, FACTIONS, LOG, STATS. Phones get a bottom bar; desktop gets a sticky top bar.
@@ -115,7 +148,7 @@ the Start Menu shortcuts are gone too. The leftover `data/` folder in this repo 
 
 ## 2. Verified state (what was actually run)
 
-Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 192/192 checks passed** (about 25 s).
+Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 189/189 checks passed** (about 25 s).
 It uses Python 3.15 (stdlib only) and Node 26. Nothing else was run: no browser, no Playwright and no server.
 
 * **Lean repo:** the repo holds only `docs/`, the two scripts, the docs files and `.gitignore`. There are no

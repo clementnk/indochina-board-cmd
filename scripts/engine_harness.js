@@ -1,4 +1,4 @@
-// Headless check of the browser game engine (docs/assets/js/01-templates.js … 05-cipher.js) under Node.
+// Headless check of the browser game engine (docs/assets/js/01-templates.js … 04-charts.js) under Node.
 // Called by scripts/verify_boardgame_sim.py; prints one JSON object with measurements to stdout.
 // No DOM, no network, no browser: the engine is plain JavaScript and runs with an in-memory storage adapter.
 'use strict';
@@ -9,9 +9,8 @@ require(path.join(DOCS, '01-templates.js'));
 require(path.join(DOCS, '02-factions.js'));
 require(path.join(DOCS, '03-engine.js'));
 require(path.join(DOCS, '04-charts.js'));
-require(path.join(DOCS, '05-cipher.js'));
 
-const { templates: TB, engine: E, charts, cipher } = globalThis.BC;
+const { templates: TB, engine: E, charts } = globalThis.BC;
 const out = {};
 const t0 = Date.now();
 
@@ -66,7 +65,7 @@ out.odds = { none: E.sectionOdds(40, []), one6: E.sectionOdds(40, [6]), two6: E.
   flow.zero = { ym: r.game.clock.ym, used: r.resolution.dice_used, unspent: r.resolution.reserve.unspent,
     newIds: r.game.dice.map((d) => d.die_id), oldIds, freshUnassigned: r.game.dice.every((d) => d.section === null),
     announcements: r.resolution.announcements, results: r.resolution.results.length,
-    metricKeys: Object.keys(r.resolution.metrics), radar: [r.resolution.radar.player.length, r.resolution.radar.rival.length] };
+    metricKeys: Object.keys(r.resolution.metrics) };
   const pool = r.game.dice;
   const alloc = { [pool[0].die_id]: 'MILITARY', [pool[1].die_id]: 'LOGISTICS', [pool[2].die_id]: 'MILITARY' };
   r = g.endTurn(alloc);
@@ -494,10 +493,17 @@ for (const side of ['north', 'south']) {
 // ------------------------------------------------------------------------------------------------ UI helpers
 out.ui = {
   esc: charts.esc('<b a="x">&\''),
-  cipherLen: [...cipher.generateCipherNoise('Tiến công 🎲 now\nline two', 'x')].length === [...'Tiến công 🎲 now\nline two'].length,
-  cipherSpaces: cipher.generateCipherNoise('a bc  d\ne', 'x').replace(/\S/g, '.') === '. ..  .\n.',
-  cipherDeterministic: cipher.generateCipherNoise('hello world', 'k') === cipher.generateCipherNoise('hello world', 'k'),
 };
+
+{
+  // Hex map: Vietnam's hexes cover all 8 bands north to south; the renderer builds without a DOM.
+  const fake = { attrs: {}, innerHTML: '', setAttribute(k, v) { this.attrs[k] = v; } };
+  charts.renderBoardMap(fake, { north_share: 50, era: 'II', structure: 'partition', line: 17, player_bloc: 'north', us: true,
+    power: 1, rival_strength: 50, flags: { north: 'drv', south: 'sov' }, maritime: 50, sovereignty: 50, threat: { name: 'Op' },
+    ym: '1965-03', status: 'Superpower escalation' });
+  out.map = { viewBox: fake.attrs.viewBox, size: fake.innerHTML.length, parallel: /17TH PARALLEL/.test(fake.innerHTML),
+    threat: /Op</.test(fake.innerHTML) };
+}
 
 out.elapsed_ms = Date.now() - t0;
 process.stdout.write(JSON.stringify(out));

@@ -5,7 +5,7 @@
 // unique die_id and a value 1..6). The player commits any, all or none of the dice to five theater sections. Each
 // committed die adds 4% per pip to that section's positive-outcome probability, plus multi-die synergy, capped at
 // 95%. END TURN resolves every section, runs the theater dynamics (rival pressure, attrition, drift, status machine,
-// historical anchors, black swans), updates the 11-axis radar and the chart series, writes 2–4 templated
+// historical anchors, black swans), updates the chart series, writes 2–4 templated
 // announcements, advances the calendar by one month and rolls a fresh pool.
 //
 // Determinism: every draw goes through rngFor(seed, turn, salt) (string-seeded sfc32). Same seed + same
@@ -169,12 +169,6 @@
   const LINE_SHARE = { 13: 68, 16: 56, 17: 50, 18: 42 };
   const DEV_KEYS = ['gdp', 'trade', 'maritime', 'stability', 'tech'];
 
-  const RADAR_AXES = [
-    'Guerrilla Warfare', 'Conventional Armor/Air', 'Jungle & Trail Logistics', 'Diplomacy', 'SIGINT & Espionage',
-    'Industrial Output', 'Agrarian Resilience', 'Naval/Maritime', 'Ideological Cohesion', 'Foreign Aid Leverage',
-    'Modern Tech/Cyber',
-  ];
-  const RADAR_SHORT = ['GUER', 'CONV', 'LOGI', 'DIPL', 'SIGI', 'INDU', 'AGRA', 'NAVL', 'COHE', 'AID', 'TECH'];
   const PARTNERS = {
     I: { north: ['Beijing', 'Moscow', 'New Delhi'], south: ['Washington', 'London', 'Paris'] },
     II: { north: ['Moscow', 'Beijing', 'Stockholm', 'New Delhi'], south: ['Washington', 'Canberra', 'Seoul', 'Paris'] },
@@ -355,7 +349,6 @@
       history_marks: [],
       score_sum: 0,
       score_n: 0,
-      radar: null,
       last_rival_dice: [],
     };
     for (const [k, d] of Object.entries(FACTIONS[fk].start)) s.m[k] = clamp(s.m[k] + d);
@@ -1030,67 +1023,7 @@
       { player: { trade: 3, tech: 1.5 } }),
   ];
 
-  // ============================================================================================ radar, score, metrics
-  function computeRadar(s, year) {
-    const { m, dev, rival: rv, flags } = s;
-    const era = s.era, inten = s.intensity;
-    const pb = playerBloc(s);
-    const us = Boolean(flags.us_intervention);
-    const p3 = clamp((year - 1976) / 49, 0, 1);
-    const base = (bloc) => {
-      if (era === 'III') return { guer: 22, conv: 35, naval: 20, aid: 10 };
-      if (bloc === 'north') {
-        return { guer: era === 'I' ? 72 : 80, conv: era === 'I' ? 18 : 45, naval: era === 'I' ? 8 : 14, aid: year >= 1950 ? 15 : 0 };
-      }
-      return { guer: era === 'I' ? 22 : 32, conv: era === 'I' ? 62 : 70 + (us ? 18 : 0), naval: era === 'I' ? 35 : 55,
-        aid: us ? 20 : year >= 1950 ? 12 : 6 };
-    };
-    const b = base(pb);
-    const player = [
-      b.guer + (m.covert - 50) * 0.2 - m.exhaustion * 0.1,
-      b.conv + (m.logistics - 50) * 0.2 + (era === 'III' ? dev.tech * 0.35 : 0),
-      m.logistics,
-      m.diplomacy,
-      m.covert,
-      0.5 * m.economy + 0.5 * dev.gdp,
-      45 + 0.35 * m.economy - 20 * inten + 0.1 * dev.stability,
-      b.naval + (era === 'III' ? dev.maritime * 0.8 : dev.maritime * 0.3),
-      100 - 0.5 * m.volatility - 0.35 * m.exhaustion,
-      0.6 * m.diplomacy + b.aid,
-      dev.tech,
-    ];
-    const names = factions(s, year);
-    let rival, rivalLabel;
-    if (era === 'III' && isUnified(s)) {
-      rival = [20, 60 + 30 * p3, 50 + 25 * p3, rv.diplomacy, 40 + 40 * p3, 30 + 60 * p3, 50, 40 + 45 * p3, 60,
-        30 + 30 * p3, 15 + 70 * p3];
-      rivalLabel = 'Regional rival bloc';
-    } else {
-      const rb = base(other(pb));
-      rival = [
-        rb.guer + (rv.strength - 50) * 0.2,
-        rb.conv + (rv.strength - 50) * 0.3 + (era === 'III' ? 25 * p3 : 0),
-        rv.logistics,
-        rv.diplomacy,
-        30 + rv.strength * 0.3,
-        rv.economy * 0.8 + 10 * p3,
-        40 + 0.3 * rv.economy - 15 * inten,
-        rb.naval + 20 * p3,
-        40 + 0.4 * rv.strength,
-        0.5 * rv.diplomacy + rb.aid,
-        5 + 60 * p3 + 0.1 * rv.economy,
-      ];
-      rivalLabel = names.rival[0];
-    }
-    return {
-      axes: RADAR_AXES,
-      short: RADAR_SHORT,
-      player: player.map((v) => r(clamp(v), 1)),
-      rival: rival.map((v) => r(clamp(v), 1)),
-      labels: { player: names.player[0], rival: rivalLabel },
-    };
-  }
-
+  // ============================================================================================ score, metrics
   function compositeScore(s) {
     const { m, dev } = s;
     const c = control(s);
@@ -1835,11 +1768,9 @@
       }
     }
 
-    // 8) score, radar
+    // 8) score
     s.score_sum += compositeScore(s);
     s.score_n += 1;
-    const radar = computeRadar(s, year);
-    s.radar = radar;
 
     // 9) announcements (2–4), never repeating a template used in the last 12 months
     const annRng = rngFor(seed, t, 'announce');
@@ -1943,7 +1874,7 @@
       dynamics: { drift: r(dyn.drift, 2), rival_dice: dyn.rival_dice, rival_power: dyn.rival_power, player_power: dyn.player_power },
       control_before: r(ctlBefore, 1), control_after: r(control(s), 1), black_swan: swanRec, transitions,
       anchors: anchorEvents, overflow, announcements, dice_used: used, pips: results.reduce((a, x) => a + x.pips, 0),
-      metrics: metricsView(s), radar,
+      metrics: metricsView(s),
     };
   }
 
@@ -2036,6 +1967,7 @@
 
     // ------------------------------------------------------------------ persistence
     persist() {
+      if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; }
       const json = JSON.stringify(this.save);
       try {
         this.storage.set(KEY_GAME, json);
@@ -2050,6 +1982,16 @@
           this.saveWarning = 'This browser refused to save; progress lasts only while the tab is open.';
         }
       }
+    }
+
+    /** Save shortly after a burst of small edits (die taps) instead of on every tap; flush() saves now. */
+    persistSoon() {
+      if (this._saveTimer) clearTimeout(this._saveTimer);
+      this._saveTimer = setTimeout(() => { this._saveTimer = null; this.persist(); }, 400);
+    }
+
+    flush() {
+      if (this._saveTimer) { clearTimeout(this._saveTimer); this._saveTimer = null; this.persist(); }
     }
 
     archive() {
@@ -2082,7 +2024,6 @@
       const n = Number(dice ?? this.defaults.dice);
       if (!(n >= MIN_DICE && n <= MAX_DICE)) throw new GameError(`dice must be between ${MIN_DICE} and ${MAX_DICE}`);
       const state = initialState(sd, sideV, n, fk);
-      state.radar = computeRadar(state, START_YEAR);
       state.opening = metricsView(state);
       let counter = Number(this.storage.get(KEY_COUNTER) || 0) + 1;
       try { this.storage.set(KEY_COUNTER, String(counter)); } catch { counter = Date.now(); }
@@ -2126,14 +2067,14 @@
         || ensureHeroes(this.save.state).dice.find((d) => d.die_id === dieId);
       if (!die) throw new GameError(`die ${dieId} is not in this month's pool`);
       die.section = sec;
-      this.persist();
+      this.persistSoon();
       return this.view();
     }
 
     clear() {
       for (const d of this.save.dice) d.section = null;
       for (const d of ensureHeroes(this.save.state).dice) d.section = null;
-      this.persist();
+      this.persistSoon();
       return this.view();
     }
 
@@ -2224,7 +2165,7 @@
         throw new GameError(`no active faction or patron ${target}`);
       }
       s.rel.envoy = target;
-      this.persist();
+      this.persistSoon();
       return this.view();
     }
 
@@ -2235,7 +2176,7 @@
       if (!forks.some((f) => f.key === forkKey)) throw new GameError(`no decision point ${forkKey} for this faction`);
       if (stance !== 'off' && stance !== 'hist') throw new GameError("stance must be 'off' or 'hist'");
       ensurePlan(s).stance[forkKey] = stance;
-      this.persist();
+      this.persistSoon();
       return this.view();
     }
 
@@ -2317,12 +2258,10 @@
         score: { value: r(score, 1), grade: grade(score) },
         pressure: Object.fromEntries(Object.entries(s.pressure).map(([k, v]) => [k, r(v, 3)])),
         dice: pool,
-        unassigned: pool.filter((d) => !d.section),
         sections,
         odds_rules: ODDS_RULES,
         last_resolution: sv.last,
-        feed: this.feed(24),
-        radar: s.radar || computeRadar(s, year),
+        feed: this.feed(12),
         plan: planView(s),
         relations: relView(s),
         heroes: heroView(s),
@@ -2336,9 +2275,9 @@
   BC.engine = {
     Rng, rngFor, START_YEAR, START_MONTH, END_YEAR, END_MONTH, TOTAL_MONTHS, LAST_TURN, NO_REPEAT_MONTHS,
     turnToYm, ymStr, turnOf, eraOfYear, ERA_INFO, SECTIONS, SECTION_INFO, ODDS_RULES, MIN_DICE, MAX_DICE,
-    DEFAULT_DICE, MAX_FAST_SIM_MONTHS, sectionOdds, STATUS_LABELS, STRUCTURE_LABELS, RADAR_AXES, SWANS, ANCHORS,
+    DEFAULT_DICE, MAX_FAST_SIM_MONTHS, sectionOdds, STATUS_LABELS, STRUCTURE_LABELS, SWANS, ANCHORS,
     FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, ACTORS, PATRONS, REL_EVENTS, HEROES, heroBonus, effectText,
-    relView, planView, factionList, flagNow, initialState, rollPool, sectionBase, control, factions, resolveMonth, advisorAllocation, computeRadar,
+    relView, planView, factionList, flagNow, initialState, rollPool, sectionBase, control, factions, resolveMonth, advisorAllocation,
     metricsView, grade, browserStorage, memoryStorage, Game, GameError,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
