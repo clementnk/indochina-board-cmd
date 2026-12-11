@@ -1,7 +1,7 @@
 # HANDOFF — INDOCHINA-2025 // BOARD_CMD (static GitHub Pages board game, 1945-09 → 2025-12)
 
 **Last updated:** 2026-12-11 · **From:** Claude Code (Opus 5.5) · **To:** Google Antigravity / next session
-**Status:**
+**Status:** live at https://clementnk.github.io/indochina-board-cmd/
 * The game is now a static site in `docs/`, publishable on GitHub Pages the same way as ATC-WG-021226.
 * The Python/FastAPI server, `.venv`, launchers, requirements and old runtime data were deleted.
 * `scripts/verify_boardgame_sim.py` passes 113/113 checks.
@@ -62,10 +62,9 @@ It uses Python 3.15 (stdlib only) and Node 26. Nothing else was run: no browser,
 
 ## 3. Not yet done / next steps
 
-1. **Push and enable Pages.** The folder is not a git repository yet.
-   * Create the repo (e.g. `gh repo create clementnk/indochina-board-cmd --public --source . --push`).
-   * Go to Settings → Pages → Deploy from a branch → `main` / `/docs`.
-   * The game will then be at `https://clementnk.github.io/indochina-board-cmd/`.
+1. **Published.** Repo: https://github.com/clementnk/indochina-board-cmd (public). Pages deploys from
+   `main` / `/docs`. Play at **https://clementnk.github.io/indochina-board-cmd/**. After the first build, the page
+   and every JS, CSS, manifest and icon asset returned HTTP 200. Every push to `main` redeploys.
 2. **Live browser pass.** The UI has not been opened in a real browser yet. Open `docs/index.html` (or the Pages
    URL) at 360×800, 390×844 and desktop, and check:
    * the sticky END TURN bar;
