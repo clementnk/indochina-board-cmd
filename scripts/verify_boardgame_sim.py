@@ -47,7 +47,7 @@ def section(title: str) -> None:
 
 def tracked_files() -> list[Path]:
     """Files that would be published (everything except git-ignored local folders)."""
-    skip = {".git", "data", ".venv", "__pycache__", ".tmp", ".claude"}
+    skip = {".git", "data", ".venv", "__pycache__", ".tmp", ".claude", "example images"}
     return [p for p in ROOT.rglob("*") if p.is_file() and not (set(p.relative_to(ROOT).parts) & skip)]
 
 
@@ -269,6 +269,27 @@ def verify_flow(h: dict) -> None:
     check(e3["era"] == "III" and e3["kinds"] == ["patron"], "in Era III only the foreign patrons remain", json.dumps(e3))
     check(rl["guards"], "envoy API rejects unknown targets and your own faction; AUTO restores")
     check(rl["legacy"], "a save without relations or plan still loads and plays")
+    hz = h["heroes"]
+    section("(b5) heroes & influencers (bonus D20) and the backlog")
+    st = hz["start"]
+    check(len(st["active"]) >= 1 and all(sd == 20 and 1 <= v <= 20 for sd, v in st["dice"]) and st["briefing"] and st["d6"] == 5,
+          "heroes join on their dates and roll a D20 each (the d6 pool is unchanged)", json.dumps(st))
+    b = hz["bonus"]
+    check(b["after"] == b["expected"] and b["heroDiceShown"] == 1, "a committed hero D20 adds floor(v/2)% (+5% in its specialty)",
+          json.dumps(b))
+    check(hz["sure"]["success"] and hz["sure"]["sure"] and hz["sure"]["heroes"], "a natural 20 cannot fail", json.dumps(hz["sure"]))
+    check(hz["unknownRejected"], "unknown hero dice are rejected")
+    c = hz["campaigns"]
+    check(c["lost"] > 0 and c["retired"] > 0 and c["archetypes"] > 0 and c["maxActive"] <= 3 and c["fates"] >= 3
+          and c["women"] > 0 and c["foreign"] > 0,
+          "heroes can be lost (killed, captured, fall from grace) or retire; at most 3 serve; women and foreigners serve",
+          json.dumps(c))
+    r = hz["roster"]
+    check(not r["bad"] and r["women"] >= 6 and r["foreign"] >= 8, "hero roster data is well-formed (male/female, local/foreign)",
+          f"{r['count']} heroes, {r['women']} women, {r['foreign']} foreign; bad={r['bad']}")
+    bl = hz["backlog"]
+    check(bl["lea"] is not None and bl["lea"]["months"] == 2 and bl["lea"]["section"] == "MILITARY" and bl["sorted"],
+          "the backlog lists pending items soonest first (Operation Lea, 2 months out, counter MILITARY)", json.dumps(bl))
     u = h["ui"]
     check(u["esc"] == "&lt;b a=&quot;x&quot;&gt;&amp;&#39;", "HTML escaping helper", u["esc"])
     check(u["cipherLen"] and u["cipherSpaces"] and u["cipherDeterministic"],
@@ -332,7 +353,9 @@ def verify_frontend() -> None:
     check("min-height: 52px" in css and "position: sticky" in css and "END TURN → NEXT MONTH" in html,
           "prominent sticky END TURN → NEXT MONTH button")
     for label in ("NEW GAME", "1Q FAST-SIM", "1Y FAST-SIM", "stMonth", "stEra", "stTurn", "stControl", "stEconomy",
-                  'id="tray"', 'id="sections"', 'id="lineChart"', 'id="radarChart"', "CIPHER: OFF"):
+                  'id="tray"', 'id="sections"', 'id="lineChart"', 'id="radarChart"', "CIPHER: OFF",
+                  'role="tablist"', 'id="paneBoard"', 'id="paneBacklog"', 'id="paneRelations"', 'id="paneLog"', 'id="paneStats"',
+                  'id="boardMap"', 'id="newsOverlay"', 'id="backlog"', 'id="heroes"', 'id="heroRoster"'):
         check(label in html, f"page has {label}")
     check("viewBox" in js and "<canvas" not in html, "SVG telemetry with viewBox")
     check("[OUTCOME" in js and "[EVENT]" in js and "[BLACK SWAN]" in js, "feed tags OUTCOME / EVENT / BLACK SWAN")

@@ -4,9 +4,36 @@
 **Status:** live at https://clementnk.github.io/indochina-board-cmd/
 * The game is now a static site in `docs/`, publishable on GitHub Pages the same way as ATC-WG-021226.
 * The Python/FastAPI server, `.venv`, launchers, requirements and old runtime data were deleted.
-* `scripts/verify_boardgame_sim.py` passes 174/174 checks.
+* `scripts/verify_boardgame_sim.py` passes 192/192 checks.
 
-## 0. Latest: dynamic relations (2026-12-11)
+## 0. Latest: tabletop UI, turn news, backlog, heroes (2026-12-11)
+
+* **New UI:**
+  * Five tabs: BOARD, BACKLOG, FACTIONS, LOG, STATS. Phones get a bottom bar; desktop gets a sticky top bar.
+  * Warm tabletop palette, ivory d6 and gold hero D20 dice.
+  * An original stylized **theater map** (`renderBoardMap`): control markers, block counters, the front line or
+    partition parallel, a threat marker for this month's enemy op, island markers, and a status cartouche.
+  * A **turn-start news popup** with event cards and a "THIS MONTH" due list.
+  * A **BACKLOG** tab (`backlogView`) with deadlines, consequences and the stance buttons. It replaces the old
+    COMMAND PLAN panel.
+  * The event history moved to the LOG tab.
+* **Heroes & influencers:** 33 entries (27 deceased historical figures, 6 Era III archetypes; 8 women, 12
+  foreign). Each rolls a bonus D20 and can be lost; see AGENTS.md.
+  * In 8 advisor campaigns, 93 heroes joined, 46 were lost (7 kinds of fate) and 31 retired.
+* **Fixes found in the browser pass:**
+  * `body { overflow-x: hidden }` broke `position: sticky`. Now `html` is hidden and `body` is `clip`.
+  * The Da Nang label overlapped the CENTRAL COAST label.
+  * AUTO envoys were courting a +85 ally; when nothing is urgent they now court the most winnable enemy minor.
+* `example images/` (the user's reference photos) is git-ignored and skipped by the lean check.
+* **Verified:**
+  * The verifier passes 192/192.
+  * Headless Edge screenshots were taken at 390 px (through an iframe) and at 1400 px desktop: board, news, backlog,
+    factions, log, stats, Era II and Era III.
+  * An in-browser functional script passed 24/24 with no JS errors. It covered the briefing popup, hero D20
+    pick-up/commit/return, the envoy picker, END TURN news, stance buttons, every tab, the fast-sim popup and a NEW
+    GAME as the Cao Dai.
+
+## 0a. Dynamic relations (2026-12-11)
 
 * **Relations** (`state.rel`): every other active faction plus four patrons (Moscow, Beijing, Washington, Paris)
   has a score toward the player.
@@ -88,7 +115,7 @@ the Start Menu shortcuts are gone too. The leftover `data/` folder in this repo 
 
 ## 2. Verified state (what was actually run)
 
-Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 174/174 checks passed** (about 13 s).
+Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 192/192 checks passed** (about 25 s).
 It uses Python 3.15 (stdlib only) and Node 26. Nothing else was run: no browser, no Playwright and no server.
 
 * **Lean repo:** the repo holds only `docs/`, the two scripts, the docs files and `.gitignore`. There are no

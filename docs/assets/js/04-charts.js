@@ -286,6 +286,179 @@
     }
   }
 
+  // ================================================================================================ board map
+  // Original, stylized (not to scale) Indochina board: Vietnam cut into 8 bands north→south between a western border
+  // and the coast, Laos and Cambodia to the west, islands at sea. Each band shows its controller (flag marker and tint)
+  // and wooden-block counters; the front line sits where the northern share puts it.
+  const MAP_W = [[95, 30], [110, 70], [150, 120], [178, 160], [196, 200], [206, 235], [214, 265], [220, 295], [214, 330],
+    [196, 352], [170, 368], [150, 388], [146, 420], [152, 455], [160, 505]];
+  const MAP_C = [[255, 30], [262, 80], [245, 105], [236, 135], [232, 170], [226, 205], [236, 240], [250, 275], [258, 310],
+    [262, 345], [256, 380], [242, 410], [226, 440], [204, 468], [180, 492], [160, 505]];
+  const MAP_ZONES = [
+    { key: 'viet_bac', label: 'VIET BAC', y: [30, 90], terrain: '#3d5a34' },
+    { key: 'red_river', label: 'RED RIVER DELTA', y: [90, 135], terrain: '#57663a' },
+    { key: 'thanh_nghe', label: 'THANH–NGHE', y: [135, 195], terrain: '#4a5e37' },
+    { key: 'quang_tri', label: 'QUANG TRI', y: [195, 240], terrain: '#516238' },
+    { key: 'central_coast', label: 'CENTRAL COAST', y: [240, 300], terrain: '#5b6a3d' },
+    { key: 'highlands', label: 'HIGHLANDS', y: [300, 360], terrain: '#3f5a35' },
+    { key: 'saigon', label: 'SAIGON', y: [360, 420], terrain: '#5f6d3e' },
+    { key: 'mekong', label: 'MEKONG DELTA', y: [420, 505], terrain: '#61703f' },
+  ];
+  const MAP_CITIES = [
+    { name: 'Hanoi', x: 200, y: 112 }, { name: 'Dien Bien Phu', x: 120, y: 88, small: true }, { name: 'Hue', x: 222, y: 222 },
+    { name: 'Da Nang', x: 240, y: 266 }, { name: 'Saigon', x: 206, y: 402 }, { name: 'Vientiane', x: 132, y: 196, small: true },
+    { name: 'Phnom Penh', x: 150, y: 402, small: true },
+  ];
+  const NORTH_COLOR = '#d95926';
+  const SOUTH_COLOR = '#3987e5';
+
+  function xAt(line, y) {
+    for (let i = 1; i < line.length; i++) {
+      const [x0, y0] = line[i - 1];
+      const [x1, y1] = line[i];
+      if (y <= y1) return x0 + ((x1 - x0) * (y - y0)) / Math.max(1, y1 - y0);
+    }
+    return line[line.length - 1][0];
+  }
+  function bandPath(y0, y1) {
+    const pts = [];
+    for (let y = y0; y <= y1; y += 5) pts.push([xAt(MAP_W, y), y]);
+    for (let y = y1; y >= y0; y -= 5) pts.push([xAt(MAP_C, y), y]);
+    return `M${pts.map(([x, y]) => `${x.toFixed(1)},${y}`).join('L')}Z`;
+  }
+  const flagMini = (key, x, y, w = 18) => `<svg x="${x}" y="${y}" width="${w}" height="${(w * 2) / 3}" viewBox="0 0 30 20" preserveAspectRatio="none">${(FLAGS[key] || FLAGS.drv).body}</svg>`;
+
+  /** Wooden-block counters: squares for armies, discs for foreign forces, laid out in a small grid. */
+  function blocks(cx, cy, n, color, shape = 'cube') {
+    let out = '';
+    const per = 4;
+    for (let i = 0; i < n; i++) {
+      const col = i % per;
+      const row = Math.floor(i / per);
+      const x = cx + col * 7.5 - ((Math.min(n, per) - 1) * 7.5) / 2;
+      const y = cy + row * 7.5;
+      out += shape === 'disc'
+        ? `<ellipse cx="${x.toFixed(1)}" cy="${(y + 1.4).toFixed(1)}" rx="3.2" ry="2.2" fill="#000" opacity=".35"/><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.1" fill="${color}" stroke="#0008" stroke-width=".5"/>`
+        : `<rect x="${(x - 3).toFixed(1)}" y="${(y - 1.6).toFixed(1)}" width="6" height="6" rx="1" fill="#000" opacity=".35"/><rect x="${(x - 3).toFixed(1)}" y="${(y - 3).toFixed(1)}" width="6" height="6" rx="1" fill="${color}" stroke="#0008" stroke-width=".5"/>`;
+    }
+    return out;
+  }
+
+  /**
+   * Draws the board. `b` = { north_share, era, structure, line, player_bloc, us, power, rival_strength, flags: {north,
+   * south}, maritime, sovereignty, threat: {name} | null, ym, status }.
+   */
+  function renderBoardMap(svg, b) {
+    if (!svg || !b) return;
+    const unified = b.era === 'III' && (b.structure === 'unified_north' || b.structure === 'unified_south');
+    const sovSide = b.structure === 'unified_north' ? 'north' : 'south';
+    const strN = b.player_bloc === 'north' ? b.power : b.rival_strength / 50;
+    const strS = b.player_bloc === 'south' ? b.power : b.rival_strength / 50;
+    const owner = (i) => {
+      if (b.structure === 'unified_north' || b.structure === 'unified_south') return sovSide;
+      const p = ((i + 0.5) / MAP_ZONES.length) * 100;
+      if (b.north_share >= p + 5) return 'north';
+      if (b.north_share <= p - 5) return 'south';
+      return 'contested';
+    };
+    const owners = MAP_ZONES.map((z, i) => owner(i));
+    let front = null;
+    for (let i = 1; i < owners.length; i++) {
+      if (owners[i - 1] !== owners[i]) { front = MAP_ZONES[i].y[0]; break; }
+    }
+    const tint = { north: NORTH_COLOR, south: SOUTH_COLOR, contested: '#c9b458' };
+    let g = '';
+    // sea, neighbours, Laos, Cambodia
+    g += '<defs><linearGradient id="seaG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b4258"/><stop offset="1" stop-color="#0f2c3d"/></linearGradient>'
+      + '<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="3" height="6" fill="#c9b458" opacity=".35"/></pattern></defs>';
+    g += '<rect x="0" y="0" width="320" height="540" fill="url(#seaG)"/>';
+    g += '<path d="M0,0 L320,0 L320,30 L255,30 L95,30 L40,60 L0,70Z" fill="#454a36"/>';
+    g += '<path d="M0,70 L40,60 L30,120 L80,180 L120,250 L150,300 L170,335 L110,335 L80,390 L110,430 L146,420 L152,455 L120,540 L0,540Z" fill="#4a4b38"/>';
+    const laosUp = 'M40,60 L95,30 L110,70 L150,120 L178,160 L196,200 L120,200 L80,180 L30,120Z';
+    const laosLo = 'M80,180 L120,200 L196,200 L206,235 L214,265 L220,295 L214,330 L170,335 L150,300 L120,250Z';
+    const camb = 'M110,335 L214,330 L196,352 L170,368 L150,388 L146,420 L110,430 L80,390Z';
+    const laosOwner = (lo) => {
+      if (unified) return sovSide;
+      const s = b.north_share;
+      if (lo) return s > 58 ? 'north' : s > 48 ? 'contested' : 'south';
+      return s > 40 ? 'north' : s > 30 ? 'contested' : 'south';
+    };
+    const region = (d, fill, ownerKey, label, lx, ly) => `<path d="${d}" fill="${fill}" stroke="#1b2418" stroke-width="1"/>`
+      + (ownerKey ? `<path d="${d}" fill="${ownerKey === 'contested' ? 'url(#hatch)' : tint[ownerKey]}" opacity="${ownerKey === 'contested' ? 1 : 0.22}"/>` : '')
+      + `<text x="${lx}" y="${ly}" class="map-region">${label}</text>`;
+    g += region(laosUp, '#4b5a3a', laosOwner(false), 'UPPER LAOS', 92, 128);
+    g += region(laosLo, '#526040', laosOwner(true), 'LOWER LAOS', 160, 268);
+    g += region(camb, '#5a6141', null, 'CAMBODIA', 150, 372);
+    g += '<text x="150" y="20" class="map-region">CHINA</text><text x="30" y="300" class="map-region">THAILAND</text>'
+      + '<text x="290" y="150" class="map-sea">GULF OF<tspan x="290" dy="9">TONKIN</tspan></text><text x="292" y="330" class="map-sea">SOUTH<tspan x="292" dy="9">CHINA SEA</tspan></text>';
+    // Vietnam bands
+    MAP_ZONES.forEach((z, i) => {
+      const d = bandPath(z.y[0], z.y[1]);
+      const o = owners[i];
+      g += `<path d="${d}" fill="${z.terrain}" stroke="#1b2418" stroke-width="1.2"><title>${esc(z.label)}: ${o}</title></path>`;
+      g += `<path d="${d}" fill="${o === 'contested' ? 'url(#hatch)' : tint[o]}" opacity="${o === 'contested' ? 1 : 0.26}" pointer-events="none"/>`;
+    });
+    // routes (rail / Route 1) and the trail
+    g += `<path d="M200,112 ${MAP_C.slice(3, 14).map(([x, y]) => `L${x - 14},${y}`).join(' ')} L206,402" fill="none" stroke="#e9dcb4" stroke-width="1" stroke-dasharray="3 2" opacity=".55"/>`;
+    g += '<path d="M180,150 C150,200 165,260 185,300 C190,330 175,350 185,380" fill="none" stroke="#c98500" stroke-width="1.1" stroke-dasharray="1.5 2.5" opacity=".8"/>';
+    // labels, control markers and blocks
+    MAP_ZONES.forEach((z, i) => {
+      const yMid = (z.y[0] + z.y[1]) / 2;
+      const xMid = (xAt(MAP_W, yMid) + xAt(MAP_C, yMid)) / 2;
+      const o = owners[i];
+      g += `<text x="${(xMid + 4).toFixed(1)}" y="${(z.y[0] + 11).toFixed(1)}" class="map-zone">${esc(z.label)}</text>`;
+      const mk = o === 'contested' ? null : b.flags[o];
+      g += mk
+        ? `<g class="map-marker"><rect x="${(xMid - 30).toFixed(1)}" y="${(z.y[0] + 3).toFixed(1)}" width="22" height="16" rx="2" fill="#efe6cf" stroke="#2b2b2b" stroke-width=".8"/>${flagMini(mk, xMid - 28, z.y[0] + 5, 18)}</g>`
+        : `<g class="map-marker"><rect x="${(xMid - 34).toFixed(1)}" y="${(z.y[0] + 3).toFixed(1)}" width="30" height="12" rx="2" fill="#c9b458" stroke="#2b2b2b" stroke-width=".8"/><text x="${(xMid - 19).toFixed(1)}" y="${(z.y[0] + 11.5).toFixed(1)}" class="map-chip">CONTEST</text></g>`;
+      const nearFront = front !== null && Math.abs(yMid - front) < 70;
+      const by = z.y[0] + 26;
+      if (unified) {
+        g += blocks(xMid, by, 2, tint[sovSide]);
+      } else if (o === 'contested') {
+        g += blocks(xMid - 14, by, 2 + Math.round(strN), NORTH_COLOR) + blocks(xMid + 16, by, 2 + Math.round(strS), SOUTH_COLOR);
+      } else {
+        const str = o === 'north' ? strN : strS;
+        g += blocks(xMid, by, Math.max(1, Math.round((nearFront ? 3 : 1) + str * (nearFront ? 2 : 1))), tint[o]);
+        if (nearFront) g += blocks(xMid + 22, by + 8, 1, o === 'north' ? SOUTH_COLOR : NORTH_COLOR);
+      }
+      if (b.us && o === 'south' && nearFront) g += blocks(xMid - 22, by + 10, 2, '#e9eef3', 'disc');
+    });
+    // cities
+    for (const c of MAP_CITIES) {
+      g += `<circle cx="${c.x}" cy="${c.y}" r="${c.small ? 2 : 2.8}" fill="#efe6cf" stroke="#111" stroke-width=".8"/>`
+        + `<text x="${c.x + 4}" y="${c.y + 3}" class="map-city${c.small ? ' small' : ''}">${esc(c.name)}</text>`;
+    }
+    // islands (maritime security)
+    const isl = (x, y, name) => {
+      const ok = b.maritime >= 45;
+      return `<path d="M${x},${y - 5} L${x + 5},${y} L${x},${y + 5} L${x - 5},${y}Z" fill="${ok ? '#3fbf7f' : '#ef6b6b'}" stroke="#111" stroke-width=".6"/>`
+        + `<text x="${x}" y="${y + 13}" class="map-sea">${name}</text>`;
+    };
+    g += isl(292, 200, 'PARACELS') + isl(284, 458, 'SPRATLYS');
+    // front line
+    if (front !== null) {
+      const x0 = xAt(MAP_W, front) - 18;
+      const x1 = xAt(MAP_C, front) + 10;
+      const label = b.structure === 'partition' && b.line ? `${b.line}TH PARALLEL` : 'FRONT LINE';
+      g += `<line x1="${x0.toFixed(1)}" y1="${front}" x2="${x1.toFixed(1)}" y2="${front}" stroke="#f0c14b" stroke-width="1.6" stroke-dasharray="5 3"/>`
+        + `<text x="${(x1 + 3).toFixed(1)}" y="${front + 3}" class="map-front">${label}</text>`;
+      if (b.threat) {
+        g += `<g class="map-threat"><circle cx="${(x0 + 6).toFixed(1)}" cy="${front}" r="7" fill="#7a2323" stroke="#ef6b6b"/>`
+          + `<text x="${(x0 + 6).toFixed(1)}" y="${front + 3.5}" class="map-warn">!</text>`
+          + `<text x="${(x0 - 4).toFixed(1)}" y="${front - 10}" class="map-threat-label">${esc(b.threat.name)}</text></g>`;
+      }
+    }
+    // cartouche
+    g += `<g class="map-cartouche"><rect x="6" y="470" width="128" height="62" rx="3" fill="#efe6cf" stroke="#2b2b2b"/>`
+      + `<text x="14" y="486" class="map-cart-big">${esc(b.ym)}</text>`
+      + `<text x="14" y="499" class="map-cart">${esc(b.status)}</text>`
+      + `<rect x="14" y="506" width="110" height="7" fill="${SOUTH_COLOR}"/><rect x="14" y="506" width="${(110 * b.north_share / 100).toFixed(1)}" height="7" fill="${NORTH_COLOR}"/>`
+      + `<text x="14" y="525" class="map-cart">${unified ? `SOVEREIGNTY ${Math.round(b.sovereignty)}%` : `NORTH ${Math.round(b.north_share)}% · SOUTH ${Math.round(100 - b.north_share)}%`}</text></g>`;
+    svg.setAttribute('viewBox', '0 0 320 540');
+    svg.innerHTML = g;
+  }
+
   // ================================================================================================ faction flags
   // Small inline SVG flags (3:2, viewBox 30×20). The Royal Lao emblem is a simplified silhouette.
   function starPath(cx, cy, R) {
@@ -345,5 +518,5 @@
     return `<svg class="${esc(cls)}" viewBox="0 0 30 20" preserveAspectRatio="none" ${a11y}><title>${esc(f.title)}</title>${f.body}</svg>`;
   }
 
-  BC.charts = { esc, renderLegend, renderLineChart, renderRadar, flagSvg, FLAG_KEYS: Object.keys(FLAGS) };
+  BC.charts = { esc, renderLegend, renderLineChart, renderRadar, renderBoardMap, flagSvg, FLAG_KEYS: Object.keys(FLAGS) };
 })(typeof window !== 'undefined' ? window : globalThis);

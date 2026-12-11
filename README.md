@@ -26,6 +26,44 @@ repo and double-click `docs/index.html`. On a phone, use "Add to Home Screen" to
    Diplomacy & Maritime Security, Domestic Stability, and GDP Growth. Your final score and grade are given in
    **December 2025**.
 
+## The screen
+
+The game is laid out like a tabletop board, with five tabs (a bottom bar on phones, a top bar on desktop):
+
+* **BOARD** holds:
+  * the **theater map**: a stylized board of Vietnam, Laos and Cambodia. Each region shows who controls it (a
+    flag marker or a CONTEST marker), wooden-block counters for the forces there, and the front line or
+    partition parallel. Enemy operations due this month are flagged on the front;
+  * your **dice tray**, with your heroes' gold D20s;
+  * the five **sections**;
+  * the **END TURN** bar.
+* **BACKLOG**: everything still running, soonest first: enemy operations to counter, orders with deadlines,
+  decision points (with their GO OFF-ROAD / FOLLOW HISTORY buttons), allies close to defecting, enemy factions you
+  could win over, heroes about to leave, and the big dates of the timeline. Each item says what to do and what
+  happens if you don't. The tab shows a red count of items due within a month.
+* **FACTIONS**: relations with every other faction and patron, and your heroes (serving and gone).
+* **LOG**: the full history of dispatches, month by month.
+* **STATS**: the campaign timeline, the 11-axis power radar and every metric.
+
+**News every turn.** When a month ends, a news popup shows the results of the five sections and the month's
+dispatches as event cards (enemy operations, orders, decision points, heroes, relations, history, black swans). It
+also lists anything due in the new month. Read it, then tap **TO THE BOARD**.
+
+## Heroes & influencers
+
+Historical figures join you on their real dates, up to three at a time. They can be men or women, and local or
+foreign: for example Vo Nguyen Giap, Nguyen Thi Dinh, Wilfred Burchett, Jean de Lattre de Tassigny, Genevieve de
+Galard, Edward Lansdale, Ngo Quang Truong or Souvanna Phouma. After 1976 they are unnamed archetypes, such as the
+reform economist, the port tycoon or the returnee tech founder.
+
+* Each month each hero rolls a **gold D20**. Commit it to a section like a die. It adds **+1% per 2 points**, and
+  **+5%** in the hero's specialty.
+* A **20** means the section cannot fail. A **1** gives nothing and exposes the hero.
+* **Heroes can be lost.** A committed hero can be killed, wounded, captured, exiled or fall from grace. The risk is
+  about 1.5% a month in wartime MILITARY or COVERT, and much more on a natural 1. A successful enemy operation may
+  also hit one. Heroes kept in reserve are almost safe.
+* Heroes also leave when their historical time ends.
+
 **[ 1Q / 1Y FAST-SIM ]** lets an advisor play 3 or 12 months for you. **[ NEW GAME ]** lets you pick a faction, a
 seed (the same seed with the same moves replays the same game) and how many dice to roll each month.
 
@@ -100,11 +138,11 @@ Keyboard: keys `1`–`5` commit your picked-up (or highest free) die to a sectio
 |---|---|
 | `docs/index.html` | The page (GitHub Pages serves the `docs/` folder) |
 | `docs/assets/js/01-templates.js` | 175 parameterized dispatch templates and the era lexicon |
-| `docs/assets/js/02-factions.js` | Historical data: factions, their agendas and decision points, the rival's playbook |
+| `docs/assets/js/02-factions.js` | Historical data: factions, agendas, decision points, the rival's playbook, relations, heroes |
 | `docs/assets/js/03-engine.js` | Game engine: calendar, dice and odds, theater dynamics, status machine, black swans, anchors, command plan, radar, score, saves |
 | `docs/assets/js/04-charts.js` | SVG campaign line chart, 11-axis Strategic Power Radar and faction flags |
 | `docs/assets/js/05-cipher.js` | Optional CIPHER scrambling of the dispatch feed |
-| `docs/assets/js/06-app.js` | UI controller |
+| `docs/assets/js/06-app.js` | UI controller: tabs, map, tray, news popup, backlog, factions, log, stats |
 | `docs/assets/css/style.css` | Mobile-first styles (360 px phones up to desktop) |
 | `docs/manifest.json`, `docs/assets/icon-*.png` | Installable web-app metadata |
 | `scripts/verify_boardgame_sim.py` | Verification: repo, layout and Pages checks, plus a headless engine run |

@@ -1,27 +1,31 @@
 // INDOCHINA-2025 // BOARD_CMD — 06-app.js
-// UI controller: dice tray & section allocator, END TURN, fast-sim, dispatch feed, telemetry, new-game dialog.
+// UI controller: tabs (Board / Backlog / Factions / Log / Stats), theater map, dice tray with hero D20s, sections,
+// END TURN, the turn-start news popup, fast-sim, backlog, relations, heroes, event log, telemetry, new-game dialog.
 // Runs entirely in the browser against BC.engine.Game (saved to localStorage); no server, no network.
 (function (root) {
   'use strict';
   const BC = root.BC;
   const { Game } = BC.engine;
-  const { esc, renderLegend, renderLineChart, renderRadar, flagSvg } = BC.charts;
+  const { esc, renderLegend, renderLineChart, renderRadar, renderBoardMap, flagSvg } = BC.charts;
   const { applyCipher, loadCipherPref, saveCipherPref } = BC.cipher;
 
   const $ = (id) => document.getElementById(id);
   const SECTION_ORDER = BC.engine.SECTIONS;
   const SHORT = { MILITARY: 'MIL', LOGISTICS: 'LOG', DIPLOMACY: 'DIP', COVERT: 'COV', ECONOMY: 'ECO' };
   const SHORT_III = { MILITARY: 'TECH', LOGISTICS: 'TRADE', DIPLOMACY: 'DIPL', COVERT: 'STAB', ECONOMY: 'GDP' };
+  const TABS = ['board', 'backlog', 'relations', 'log', 'stats'];
+  const TAB_KEY = 'boardcmd.ui.tab';
 
   const S = {
     game: null,
     view: null,
     chart: null,
-    selected: null,     // die_id currently picked up
+    selected: null,     // die_id currently picked up (d6 or hero d20)
     range: '24',
     cipher: loadCipherPref(),
     busy: false,
     feedLimit: 24,
+    tab: 'board',
   };
 
   // ---------------------------------------------------------------------------------------------- utils
@@ -34,14 +38,12 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.remove('show'), err ? 4200 : 2600);
   }
-
   function setBusy(on) {
     S.busy = on;
     document.body.classList.toggle('busy', on);
   }
-
   const fmt = (v, d = 1) => Number(v ?? 0).toFixed(d);
-
+  const signed = (v, d = 0) => `${v > 0 ? '+' : ''}${fmt(v, d)}`;
   /** Run a game action; errors become toasts instead of breaking the page. */
   function act(fn) {
     try {
@@ -51,9 +53,16 @@
       return null;
     }
   }
-
-  // Let the browser paint the busy state before a long synchronous fast-sim.
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  const store = {
+    get(k) { try { return root.localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { root.localStorage.setItem(k, v); } catch { /* per-viewer convenience only */ } },
+  };
+  const secLabel = (key) => (S.view && S.view.clock.era === 'III' ? SHORT_III : SHORT)[key] || key;
+  function initials(name) {
+    const words = String(name).replace(/\(.*?\)/g, '').replace(/^The\s+/i, '').trim().split(/\s+/);
+    return ((words[0] || '?')[0] + (words.length > 1 ? words[words.length - 1][0] : '')).toUpperCase();
+  }
 
   // ---------------------------------------------------------------------------------------------- header
   function renderHeader() {
@@ -81,6 +90,23 @@
     if (v.game.save_warning) toast(v.game.save_warning, true);
   }
 
+  // ---------------------------------------------------------------------------------------------- map
+  function mapData() {
+    const v = S.view;
+    const era = v.clock.era;
+    const threat = v.plan.intel.find((op) => op.months === 0) || null;
+    return {
+      north_share: v.metrics.north_share, era, structure: v.status.structure, line: v.status.line,
+      player_bloc: v.status.player_bloc, us: v.status.us_intervention, power: v.status.power,
+      rival_strength: v.metrics.rival_strength, maritime: v.metrics.maritime_security, sovereignty: v.status.sovereignty,
+      flags: { north: 'drv', south: era === 'I' ? 'fra' : 'sov' }, threat, ym: v.clock.ym, status: v.status.label,
+    };
+  }
+  function renderMap() {
+    if (S.tab !== 'board') return;
+    renderBoardMap($('boardMap'), mapData());
+  }
+
   // ---------------------------------------------------------------------------------------------- dice & sections
   function dieButton(d, { mini = false, inSection = false } = {}) {
     const pressed = S.selected === d.die_id;
@@ -91,123 +117,52 @@
       + ` data-in="${inSection ? '1' : '0'}" aria-pressed="${pressed}" aria-label="${esc(label)}" title="${esc(d.die_id)}">`
       + `<span class="pip-glyph" aria-hidden="true">🎲</span>${d.value}</button>`;
   }
-
+  /** A hero's D20: gold chip with the hero's initials. */
+  function heroDieButton(d, { inSection = false } = {}) {
+    const pressed = S.selected === d.die_id;
+    const tag = d.value === 20 ? ' crit' : d.value === 1 ? ' exposed' : '';
+    const label = `${d.name}'s D20 shows ${d.value}${d.value === 20 ? ' (cannot fail)' : d.value === 1 ? ' (exposed: no bonus, high risk)' : ''}. `
+      + (inSection ? 'Tap to return it.' : `Specialty ${d.spec}. Tap to pick up, then tap a section.`);
+    return `<button type="button" class="die d20${tag}${inSection ? ' mini' : ''}" data-die="${esc(d.die_id)}" data-in="${inSection ? '1' : '0'}"`
+      + ` aria-pressed="${pressed}" aria-label="${esc(label)}" title="${esc(label)}">`
+      + `<span class="d20-who" aria-hidden="true">${esc(initials(d.name))}</span>${d.value}<span class="d20-tag" aria-hidden="true">d20</span></button>`;
+  }
   const freeDice = () => S.view.dice.filter((d) => !d.section)
     .sort((a, b) => b.value - a.value || (a.die_id < b.die_id ? -1 : 1));
+  const freeHeroDice = () => S.view.hero_dice.filter((d) => !d.section);
 
   function renderTray() {
     const v = S.view;
     const free = freeDice();
+    const heroes = freeHeroDice();
     const tray = $('tray');
     if (v.game.finished) tray.innerHTML = '<span class="tray-empty">Campaign complete. Start a NEW GAME to roll again.</span>';
-    else if (!free.length) tray.innerHTML = '<span class="tray-empty">All dice committed. Tap a committed die to return it.</span>';
-    else tray.innerHTML = free.map((d) => dieButton(d)).join('');
+    else if (!free.length && !heroes.length) tray.innerHTML = '<span class="tray-empty">All dice committed. Tap a committed die to return it.</span>';
+    else tray.innerHTML = free.map((d) => dieButton(d)).join('') + heroes.map((d) => heroDieButton(d)).join('');
     const total = v.dice.reduce((a, d) => a + d.value, 0);
-    $('trayMeta').textContent = `${v.clock.ym} · ${v.dice.length}d6 · Σ${total}`;
+    $('trayMeta').textContent = `${v.clock.ym} · ${v.dice.length}d6 · Σ${total}${v.hero_dice.length ? ` · ${v.hero_dice.length} hero d20` : ''}`;
     $('trayHint').textContent = S.selected
       ? 'Die picked up: tap a section to commit it (or tap the die again to put it down).'
-      : 'Tap a die, then tap a section. Tap a committed die to return it. Zero dice is a valid move.';
+      : 'Tap a die, then tap a section. Gold D20s are your heroes: +1% per 2 points, +5% in their specialty, 20 cannot fail, 1 exposes them.';
   }
 
-  function renderSections() {
-    const v = S.view;
-    $('sections').innerHTML = v.sections.map((sec) => {
-      const mine = sec.dice.slice().sort((a, b) => b.value - a.value);
-      const up = sec.boosted > sec.base;
-      const syn = sec.synergy ? `<span class="sec-syn">+${sec.synergy}% synergy${sec.capped ? ' · capped' : ''}</span>` : '';
-      const aria = `${sec.label}: ${sec.title}. Base ${sec.base}%, now ${sec.boosted}%. `
-        + (S.selected ? 'Commit picked-up die here.' : 'Commit your highest free die here.');
-      const badges = sectionBadges(sec.key);
-      return `<div class="sec${mine.length ? ' has-dice' : ''}${S.selected ? ' armed' : ''}${badges.threat ? ' threat' : ''}" data-sec="${esc(sec.key)}">`
-        + `<button type="button" class="sec-hit" data-sec="${esc(sec.key)}" aria-label="${esc(aria)}">`
-        + `<span class="sec-icon" aria-hidden="true">${esc(sec.icon)}</span>`
-        + `<span><span class="sec-name">${esc(sec.label)}</span><span class="sec-sub">${esc(sec.title)}</span></span>`
-        + `<span class="sec-odds">Base ${sec.base}% →<b class="${up ? 'up' : ''}">${sec.boosted}%</b></span>`
-        + '</button>'
-        + `<div class="sec-bar" aria-hidden="true"><i class="boost" style="width:${sec.boosted}%"></i><i style="width:${sec.base}%"></i></div>`
-        + (badges.html ? `<div class="sec-badges">${badges.html}</div>` : '')
-        + (sec.key === 'DIPLOMACY' ? envoyPicker() : '')
-        + `<div class="sec-dice">${mine.map((d) => dieButton(d, { mini: true, inSection: true })).join('')}${syn}</div>`
-        + '</div>';
-    }).join('');
-    $('sections').setAttribute('aria-label', v.clock.era === 'III' ? 'Development sectors' : 'Theater sections');
-  }
-
-  function renderEndbar() {
-    const v = S.view;
-    const used = v.dice.filter((d) => d.section);
-    const pips = used.reduce((a, d) => a + d.value, 0);
-    const reserve = v.dice.length - used.length;
-    const relief = (reserve * v.odds_rules.reserve.exhaustion).toFixed(2);
-    $('endbarInfo').textContent = v.game.finished
-      ? 'Campaign complete (2025-12 resolved).'
-      : `${used.length} dice committed (${pips} pips) · ${reserve} in reserve (−${relief} exhaustion)`;
-    $('btnEnd').disabled = v.game.finished;
-    $('btnEnd').textContent = v.game.finished ? '[ CAMPAIGN COMPLETE ]' : '[ END TURN → NEXT MONTH ]';
-    for (const id of ['btnSimQ', 'btnSimY', 'btnAutoPlace', 'btnClear']) $(id).disabled = v.game.finished;
-  }
-
-  function renderBoard() {
-    renderTray();
-    renderSections();
-    renderEndbar();
-    renderPlan();
-    renderRelations();
-  }
-
-  // ---------------------------------------------------------------------------------------------- relations
-  /** Envoy target picker shown inside the DIPLOMACY card: AUTO (default) or one faction / patron. */
-  function envoyPicker() {
-    const rel = S.view.relations;
-    if (!rel.rows.length) return '';
-    const autoName = rel.auto && rel.target_name ? ` (now: ${rel.target_name})` : '';
-    const opts = [`<option value="auto"${rel.auto ? ' selected' : ''}>AUTO${esc(autoName)}</option>`]
-      .concat(rel.rows.map((x) => `<option value="${esc(x.key)}"${!rel.auto && rel.envoy === x.key ? ' selected' : ''}>`
-        + `${esc(x.name)} · ${esc(x.status)} ${x.score > 0 ? '+' : ''}${fmt(x.score, 0)}</option>`));
-    return '<label class="sec-envoy"><span>Envoys →</span>'
-      + `<select class="input envoy-sel" aria-label="Envoy target for DIPLOMACY dice">${opts.join('')}</select></label>`;
-  }
-
-  function relBar(score) {
-    const v = Math.max(-100, Math.min(100, score));
-    const left = v >= 0 ? 50 : 50 + v / 2;
-    return `<span class="rel-bar" aria-hidden="true"><i class="${v >= 0 ? 'pos' : 'neg'}" style="left:${left}%;width:${Math.abs(v) / 2}%"></i></span>`;
-  }
-
-  function renderRelations() {
-    const rel = S.view.relations;
-    const last = rel.last ? ` · last envoys ${rel.last.delta > 0 ? '+' : ''}${fmt(rel.last.delta)}` : '';
-    $('relMeta').textContent = rel.target_name ? `envoys → ${rel.auto ? 'AUTO: ' : ''}${rel.target_name}${last}` : '—';
-    if (!rel.rows.length) {
-      $('rel').innerHTML = '<p class="hint">No other factions or patrons are active right now.</p>';
+  function renderHeroStrip() {
+    const hv = S.view.heroes;
+    const bloc = S.view.status.player_bloc;
+    if (!hv.active.length) {
+      $('heroes').innerHTML = '<p class="hint">No heroes serve you right now. They join on their historical dates (up to 3 at a time).</p>';
       return;
     }
-    const tag = (x) => [
-      x.envoy ? '<span class="chip chip-orders">ENVOYS</span>' : '',
-      x.switched ? `<span class="chip chip-adapt">${x.natural === 'player' ? 'DEFECTED' : 'WON OVER'}</span>` : '',
-      x.at_risk ? '<span class="chip chip-threat">AT RISK</span>' : '',
-      x.winnable ? '<span class="chip chip-intel">WINNABLE</span>' : '',
-    ].join('');
-    const row = (x) => `<div class="rel-row side-${esc(x.side)}">`
-      + `${flagSvg(x.flag, { cls: 'flag flag-rel', label: false })}`
-      + `<span class="rel-name">${esc(x.name)}<span class="rel-kind">${x.kind === 'patron' ? 'patron' : x.minor ? 'minor faction' : 'major faction'}</span></span>`
-      + `<span class="rel-status st-${esc(x.status.replace(' ', '-').toLowerCase())}">${esc(x.status)}</span>`
-      + `${relBar(x.score)}<span class="rel-score">${x.score > 0 ? '+' : ''}${fmt(x.score, 0)}</span>`
-      + `<span class="rel-tags">${tag(x)}</span></div>`;
-    const mine = rel.rows.filter((x) => x.side === 'player');
-    const theirs = rel.rows.filter((x) => x.side !== 'player');
-    const group = (t, list) => (list.length ? `<h3 class="plan-head">${t}</h3>${list.map(row).join('')}` : '');
-    $('rel').innerHTML = group('YOUR SIDE', mine) + group('ENEMY SIDE', theirs)
-      + '<p class="plan-recent">DIPLOMACY dice send envoys (pick the target in the DIPLOMACY card). Successful ECONOMY dice pay allied militias. '
-      + 'Scores drift back toward history; a minor faction below −20 defects, and an enemy one above +20 joins you.</p>';
+    $('heroes').innerHTML = hv.active.map((h) => {
+      const die = h.die;
+      const where = die && die.section ? `on ${secLabel(die.section)} (+${h.bonus}%)` : 'in reserve';
+      return `<div class="hero-chip bloc-${esc(bloc)}" title="${esc(h.bio)}">`
+        + `<span class="token" aria-hidden="true">${esc(initials(h.name))}<i class="tok-g">${h.gender === 'f' ? '♀' : '♂'}</i>${h.origin === 'foreign' ? '<i class="tok-o">🌐</i>' : ''}</span>`
+        + `<span class="hero-txt"><b>${esc(h.name)}</b><span>${esc(h.role)} · ${esc(h.spec)}</span>`
+        + `<span class="hero-st">d20 ${die ? die.value : '—'} · ${esc(where)} · risk ${fmt(h.risk)}%</span></span></div>`;
+    }).join('');
   }
 
-  function envoyChanged(target) {
-    const v = act(() => S.game.setEnvoy(target));
-    if (v) applyView(v, { full: false });
-  }
-
-  // ---------------------------------------------------------------------------------------------- command plan
   /** Badges on a section: an enemy operation to counter (this month or soon), and open objectives it serves. */
   function sectionBadges(key) {
     const plan = S.view.plan;
@@ -226,46 +181,171 @@
     return { html: out.join(''), threat };
   }
 
+  /** Envoy target picker shown inside the DIPLOMACY card: AUTO (default) or one faction / patron. */
+  function envoyPicker() {
+    const rel = S.view.relations;
+    if (!rel.rows.length) return '';
+    const autoName = rel.auto && rel.target_name ? ` (now: ${rel.target_name})` : '';
+    const opts = [`<option value="auto"${rel.auto ? ' selected' : ''}>AUTO${esc(autoName)}</option>`]
+      .concat(rel.rows.map((x) => `<option value="${esc(x.key)}"${!rel.auto && rel.envoy === x.key ? ' selected' : ''}>`
+        + `${esc(x.name)} · ${esc(x.status)} ${signed(x.score)}</option>`));
+    return '<label class="sec-envoy"><span>Envoys →</span>'
+      + `<select class="input envoy-sel" aria-label="Envoy target for DIPLOMACY dice">${opts.join('')}</select></label>`;
+  }
+
+  function renderSections() {
+    const v = S.view;
+    $('sections').innerHTML = v.sections.map((sec) => {
+      const mine = sec.dice.slice().sort((a, b) => b.value - a.value);
+      const heroes = sec.hero_dice.map((d) => ({ ...d, ...(v.hero_dice.find((h) => h.die_id === d.die_id) || {}) }));
+      const up = sec.boosted > sec.base;
+      const extras = [];
+      if (sec.synergy) extras.push(`+${sec.synergy}% synergy`);
+      if (sec.hero_bonus) extras.push(`+${sec.hero_bonus}% hero`);
+      if (sec.capped) extras.push('capped');
+      const syn = extras.length ? `<span class="sec-syn">${extras.join(' · ')}</span>` : '';
+      const sure = sec.sure ? '<span class="chip chip-sure">HERO 20: CANNOT FAIL</span>' : '';
+      const aria = `${sec.label}: ${sec.title}. Base ${sec.base}%, now ${sec.boosted}%. `
+        + (S.selected ? 'Commit picked-up die here.' : 'Commit your highest free die here.');
+      const badges = sectionBadges(sec.key);
+      return `<div class="sec${mine.length || heroes.length ? ' has-dice' : ''}${S.selected ? ' armed' : ''}${badges.threat ? ' threat' : ''}" data-sec="${esc(sec.key)}">`
+        + `<button type="button" class="sec-hit" data-sec="${esc(sec.key)}" aria-label="${esc(aria)}">`
+        + `<span class="sec-icon" aria-hidden="true">${esc(sec.icon)}</span>`
+        + `<span><span class="sec-name">${esc(sec.label)}</span><span class="sec-sub">${esc(sec.title)}</span></span>`
+        + `<span class="sec-odds">Base ${sec.base}% →<b class="${up ? 'up' : ''}">${sec.boosted}%</b></span>`
+        + '</button>'
+        + `<div class="sec-bar" aria-hidden="true"><i class="boost" style="width:${sec.boosted}%"></i><i style="width:${sec.base}%"></i></div>`
+        + (badges.html || sure ? `<div class="sec-badges">${badges.html}${sure}</div>` : '')
+        + (sec.key === 'DIPLOMACY' ? envoyPicker() : '')
+        + `<div class="sec-dice">${mine.map((d) => dieButton(d, { mini: true, inSection: true })).join('')}`
+        + `${heroes.map((d) => heroDieButton(d, { inSection: true })).join('')}${syn}</div>`
+        + '</div>';
+    }).join('');
+    $('sections').setAttribute('aria-label', v.clock.era === 'III' ? 'Development sectors' : 'Theater sections');
+  }
+
+  function renderEndbar() {
+    const v = S.view;
+    const used = v.dice.filter((d) => d.section);
+    const pips = used.reduce((a, d) => a + d.value, 0);
+    const reserve = v.dice.length - used.length;
+    const relief = (reserve * v.odds_rules.reserve.exhaustion).toFixed(2);
+    const heroes = v.hero_dice.filter((d) => d.section).length;
+    $('endbarInfo').textContent = v.game.finished
+      ? 'Campaign complete (2025-12 resolved).'
+      : `${used.length} dice committed (${pips} pips)${heroes ? ` + ${heroes} hero` : ''} · ${reserve} in reserve (−${relief} exhaustion)`;
+    $('btnEnd').disabled = v.game.finished;
+    $('btnEnd').textContent = v.game.finished ? '[ CAMPAIGN COMPLETE ]' : '[ END TURN → NEXT MONTH ]';
+    for (const id of ['btnSimQ', 'btnSimY', 'btnAutoPlace', 'btnClear']) $(id).disabled = v.game.finished;
+  }
+
+  function renderBoard() {
+    renderTray();
+    renderHeroStrip();
+    renderSections();
+    renderEndbar();
+    renderBacklog();
+    renderRelations();
+    renderHeroRoster();
+  }
+
+  // ---------------------------------------------------------------------------------------------- backlog
+  const BACKLOG_ICON = { enemy_op: '⚔', objective: '★', decision: '⑂', relation: '🤝', hero: '👤', era: '⌛' };
+  const BACKLOG_KIND = { enemy_op: 'ENEMY OPERATION', objective: 'ORDERS', decision: 'DECISION POINT', relation: 'RELATIONS',
+    hero: 'HERO', era: 'TIMELINE' };
   function goalRow(g) {
     return `<li class="goal${g.met ? ' met' : ''}"><span>${esc(g.label)} ${esc(g.op)} ${esc(g.target)}</span>`
       + `<span class="goal-now">now ${fmt(g.now)}${g.met ? ' ✓' : ''}</span></li>`;
   }
-
-  function renderPlan() {
-    const p = S.view.plan;
-    const rec = p.record;
-    $('planMeta').textContent = `orders ${rec.met}✓ ${rec.failed}✗ · ops ${rec.repelled} held ${rec.lost} lost · ${rec.off} off-road`
-      + (p.off_path ? ' · OFF THE HISTORICAL PATH' : '');
-    const when = (m, ym) => (m <= 0 ? 'THIS MONTH' : `in ${m} mo (${ym})`);
-    const intel = p.intel.map((op) => `<div class="plan-item${op.months === 0 ? ' urgent' : ''}">`
-      + `<div class="plan-line"><b>${esc(op.name)}</b><span class="plan-when">${esc(when(op.months, op.ym))}</span></div>`
-      + `<p class="plan-text">${esc(op.plan)}</p>`
-      + `<p class="plan-hint">Counter: commit dice to <b>${esc(op.counter_label)}</b> that month.`
-      + `${op.adapted ? ' <span class="chip chip-adapt">ADAPTED</span>' : ''}${op.improvised ? ' <span class="chip chip-adapt">IMPROVISED</span>' : ''}</p></div>`).join('');
-    const orders = p.objectives.map((ob) => '<div class="plan-item">'
-      + `<div class="plan-line"><b>${esc(ob.title)}</b><span class="plan-when">due ${esc(ob.due)} · ${ob.months_left} mo</span></div>`
-      + `<p class="plan-text">${esc(ob.brief)}</p><ul class="goals">${ob.goals.map(goalRow).join('')}</ul></div>`).join('');
-    const forks = p.forks.map((f) => '<div class="plan-item fork">'
-      + `<div class="plan-line"><b>${esc(f.title)}</b><span class="plan-when">${esc(when(f.months, f.ym))}</span></div>`
-      + `<ul class="goals">${f.tests.map(goalRow).join('')}</ul>`
-      + `<p class="plan-hint">${f.able ? 'Requirements met now: you can go off-road.' : 'Not met yet: history repeats unless you get there.'}</p>`
-      + '<div class="stance" role="group" aria-label="How to play this decision point">'
-      + `<button type="button" class="btn btn-small stance-btn" data-fork="${esc(f.key)}" data-stance="off" aria-pressed="${f.stance === 'off'}" title="${esc(f.off_text || '')}">GO OFF-ROAD: ${esc(f.off)}</button>`
-      + `<button type="button" class="btn btn-small stance-btn" data-fork="${esc(f.key)}" data-stance="hist" aria-pressed="${f.stance === 'hist'}" title="${esc(f.hist_text || '')}">FOLLOW HISTORY: ${esc(f.hist)}</button>`
-      + '</div></div>').join('');
-    const recent = p.recent.length
-      ? `<p class="plan-recent">Recent enemy ops: ${p.recent.map((x) => `${esc(x.name)} (${esc(x.ym)}) ${x.held ? 'held ✓' : 'lost ✗'}`).join(' · ')}</p>` : '';
-    const block = (title, body) => (body ? `<div class="plan-block"><h3 class="plan-head">${title}</h3>${body}</div>` : '');
-    const html = block('ENEMY INTEL', intel) + block('ORDERS', orders) + block('DECISION POINTS', forks);
-    $('plan').innerHTML = (html || '<p class="hint">No orders, decision points or enemy intel right now. Intel arrives about 3 months before an enemy operation.</p>') + recent;
+  function renderBacklog() {
+    const items = S.view.backlog;
+    const urgent = items.filter((x) => x.months <= 1 && x.kind !== 'era').length;
+    const badge = $('backlogBadge');
+    badge.hidden = !urgent;
+    badge.textContent = String(urgent);
+    const rec = S.view.plan.record;
+    $('backlogMeta').textContent = `${items.length} open · orders ${rec.met}✓ ${rec.failed}✗ · ops ${rec.repelled} held ${rec.lost} lost · ${rec.off} off-road`
+      + (S.view.plan.off_path ? ' · OFF THE HISTORICAL PATH' : '');
+    if (!items.length) {
+      $('backlog').innerHTML = '<p class="hint">Nothing pending. Intel arrives about 3 months before an enemy operation.</p>';
+      return;
+    }
+    $('backlog').innerHTML = items.map((x) => {
+      const when = x.months === 0 ? 'THIS MONTH' : `${x.months} MO · ${x.due}`;
+      const goals = x.goals ? `<ul class="goals">${x.goals.map(goalRow).join('')}</ul>` : '';
+      const stance = x.kind === 'decision'
+        ? '<div class="stance" role="group" aria-label="How to play this decision point">'
+          + `<button type="button" class="btn btn-small stance-btn" data-fork="${esc(x.key)}" data-stance="off" aria-pressed="${x.stance === 'off'}">GO OFF-ROAD: ${esc(x.off)}</button>`
+          + `<button type="button" class="btn btn-small stance-btn" data-fork="${esc(x.key)}" data-stance="hist" aria-pressed="${x.stance === 'hist'}">FOLLOW HISTORY: ${esc(x.hist)}</button></div>`
+        : '';
+      const tags = [x.adapted ? '<span class="chip chip-adapt">ADAPTED</span>' : '',
+        x.kind === 'decision' && x.able ? '<span class="chip chip-ok">REQUIREMENTS MET</span>' : ''].join('');
+      return `<article class="bl-item kind-${esc(x.kind)}${x.months === 0 ? ' due-now' : x.months <= 2 ? ' due-soon' : ''}">`
+        + `<div class="bl-top"><span class="bl-kind"><span aria-hidden="true">${BACKLOG_ICON[x.kind] || '•'}</span> ${esc(BACKLOG_KIND[x.kind] || x.kind)}</span>`
+        + `<span class="bl-when">${esc(when)}</span></div>`
+        + `<h3 class="bl-title">${esc(x.title)} ${tags}</h3>`
+        + `<p class="bl-what">${esc(x.what)}</p>${goals}`
+        + (x.fail ? `<p class="bl-fail">${esc(x.fail)}</p>` : '')
+        + `${stance}</article>`;
+    }).join('');
   }
-
   function stanceTapped(fork, stance) {
     const v = act(() => S.game.setStance(fork, stance));
     if (v) applyView(v, { full: false });
   }
 
-  // ---------------------------------------------------------------------------------------------- results & feed
+  // ---------------------------------------------------------------------------------------------- relations & heroes
+  function relBar(score) {
+    const v = Math.max(-100, Math.min(100, score));
+    const left = v >= 0 ? 50 : 50 + v / 2;
+    return `<span class="rel-bar" aria-hidden="true"><i class="${v >= 0 ? 'pos' : 'neg'}" style="left:${left}%;width:${Math.abs(v) / 2}%"></i></span>`;
+  }
+  function renderRelations() {
+    const rel = S.view.relations;
+    const last = rel.last ? ` · last envoys ${signed(rel.last.delta, 1)}` : '';
+    $('relMeta').textContent = rel.target_name ? `envoys → ${rel.auto ? 'AUTO: ' : ''}${rel.target_name}${last}` : '—';
+    if (!rel.rows.length) {
+      $('rel').innerHTML = '<p class="hint">No other factions or patrons are active right now.</p>';
+      return;
+    }
+    const tag = (x) => [
+      x.envoy ? '<span class="chip chip-orders">ENVOYS</span>' : '',
+      x.switched ? `<span class="chip chip-adapt">${x.natural === 'player' ? 'DEFECTED' : 'WON OVER'}</span>` : '',
+      x.at_risk ? '<span class="chip chip-threat">AT RISK</span>' : '',
+      x.winnable ? '<span class="chip chip-intel">WINNABLE</span>' : '',
+    ].join('');
+    const row = (x) => `<div class="rel-row side-${esc(x.side)}">`
+      + `${flagSvg(x.flag, { cls: 'flag flag-rel', label: false })}`
+      + `<span class="rel-name">${esc(x.name)}<span class="rel-kind">${x.kind === 'patron' ? 'patron' : x.minor ? 'minor faction' : 'major faction'}</span></span>`
+      + `<span class="rel-status st-${esc(x.status.replace(' ', '-').toLowerCase())}">${esc(x.status)}</span>`
+      + `${relBar(x.score)}<span class="rel-score">${signed(x.score)}</span>`
+      + `<span class="rel-tags">${tag(x)}</span></div>`;
+    const mine = rel.rows.filter((x) => x.side === 'player');
+    const theirs = rel.rows.filter((x) => x.side !== 'player');
+    const group = (t, list) => (list.length ? `<h3 class="plan-head">${t}</h3>${list.map(row).join('')}` : '');
+    $('rel').innerHTML = group('YOUR SIDE', mine) + group('ENEMY SIDE', theirs)
+      + '<p class="plan-recent">DIPLOMACY dice send envoys (pick the target in the DIPLOMACY card). Successful ECONOMY dice pay allied militias. '
+      + 'Scores drift back toward history; a minor faction below −20 defects, and an enemy one above +20 joins you.</p>';
+  }
+  function envoyChanged(target) {
+    const v = act(() => S.game.setEnvoy(target));
+    if (v) applyView(v, { full: false });
+  }
+  function renderHeroRoster() {
+    const hv = S.view.heroes;
+    $('heroMeta').textContent = `${hv.active.length} / ${hv.cap} serving · ${hv.gone.filter((h) => h.status === 'lost').length} lost`;
+    const card = (h) => `<div class="hero-card st-${esc(h.status)}">`
+      + `<span class="token big" aria-hidden="true">${esc(initials(h.name))}<i class="tok-g">${h.gender === 'f' ? '♀' : '♂'}</i>${h.origin === 'foreign' ? '<i class="tok-o">🌐</i>' : ''}</span>`
+      + `<div class="hero-body"><b>${esc(h.name)}</b><span class="hero-role">${esc(h.role)}${h.origin === 'foreign' ? ` · from ${esc(h.nation)}` : ''}</span>`
+      + `<span class="hero-meta">Specialty ${esc(h.spec)} · ${h.status === 'active' ? `serving since ${esc(h.joined)}, until ${esc(h.until)} · risk ${fmt(h.risk)}%/mo` : h.status === 'lost' ? `LOST ${esc(h.left)}: ${esc(h.fate)}` : `left ${esc(h.left)}`}</span>`
+      + `<span class="hero-bio">${esc(h.bio)}</span></div></div>`;
+    $('heroRoster').innerHTML = (hv.active.length ? `<h3 class="plan-head">SERVING</h3>${hv.active.map(card).join('')}` : '<p class="hint">No heroes serving right now.</p>')
+      + (hv.gone.length ? `<h3 class="plan-head">GONE</h3>${hv.gone.slice().reverse().map(card).join('')}` : '')
+      + '<p class="plan-recent">Each hero rolls a D20 every month. Committed to a section it adds 1% per 2 points (+5% in the specialty); a 20 cannot fail; a 1 gives nothing and exposes the hero. '
+      + 'Committed heroes can be killed, captured or fall from grace (about 1.5% a month in wartime MILITARY/COVERT), and a successful enemy operation may hit one.</p>';
+  }
+
+  // ---------------------------------------------------------------------------------------------- log
   function renderResults() {
     const res = S.view.last_resolution;
     const el = $('results');
@@ -273,16 +353,18 @@
       el.innerHTML = '<div class="res empty">No month resolved yet. Commit dice and END TURN.</div>';
       return;
     }
+    el.innerHTML = resultsStrip(res);
+  }
+  function resultsStrip(res) {
     const names = res.era === 'III' ? SHORT_III : SHORT;
-    el.innerHTML = res.results.map((x) => {
+    return res.results.map((x) => {
       const tag = x.critical ? 'CRIT' : x.fumble ? 'FUMBLE' : x.success ? 'OK' : 'FAIL';
-      const title = `${x.section}: odds ${x.odds}% (base ${x.base}%, ${x.pips} pips), roll ${x.roll} → ${tag}`;
+      const title = `${x.section}: odds ${x.odds}% (base ${x.base}%, ${x.pips} pips${x.hero ? `, +${x.hero}% hero` : ''}), roll ${x.roll} → ${tag}`;
       return `<div class="res ${x.success ? 'ok' : 'ko'}" title="${esc(title)}">`
         + `<b>${esc(names[x.section] || x.section)}</b><span class="mark" aria-hidden="true">${x.success ? '✓' : '✗'}</span>`
         + `<span>${x.odds}%</span><span class="sr-only">${esc(title)}</span></div>`;
     }).join('');
   }
-
   function tagFor(item) {
     if (item.kind === 'OUTCOME') {
       const ok = item.success !== false;
@@ -293,7 +375,6 @@
     if (item.kind === 'INTEL') return '<span class="tag intel">[INTEL]</span>';
     return '<span class="tag event">[EVENT]</span>';
   }
-
   function renderFeed() {
     const items = S.game.feed(S.feedLimit);
     const groups = [];
@@ -312,36 +393,28 @@
     document.body.classList.toggle('cipher-on', S.cipher);
     applyCipher($('feed'), S.cipher);
   }
-
   function renderCipherButton() {
     const b = $('btnCipher');
     b.setAttribute('aria-pressed', String(S.cipher));
     b.textContent = S.cipher ? '[ CIPHER: ON ]' : '[ CIPHER: OFF ]';
   }
 
-  // ---------------------------------------------------------------------------------------------- metrics & charts
+  // ---------------------------------------------------------------------------------------------- stats
   function renderMetrics() {
     const m = S.view.metrics;
     const era3 = S.view.clock.era === 'III';
     const row = (name, val, warn = false) => `<div class="metric${warn ? ' warn' : ''}"><span class="name">${esc(name)}</span>`
       + `<span class="val">${fmt(val)}</span><span class="bar"><i style="width:${Math.max(0, Math.min(100, val))}%"></i></span></div>`;
     const war = [
-      row('Territorial control', m.territorial_control),
-      row('Logistics index', m.logistics_index),
-      row('Diplomatic clout', m.diplomatic_clout),
-      row('Economic vitality', m.economic_vitality),
-      row('War exhaustion', m.war_exhaustion, m.war_exhaustion >= 60),
-      row('Volatility', m.volatility, m.volatility >= 60),
-      row('Intel edge', m.intel_edge),
-      row('Rival strength', m.rival_strength),
+      row('Territorial control', m.territorial_control), row('Logistics index', m.logistics_index),
+      row('Diplomatic clout', m.diplomatic_clout), row('Economic vitality', m.economic_vitality),
+      row('War exhaustion', m.war_exhaustion, m.war_exhaustion >= 60), row('Volatility', m.volatility, m.volatility >= 60),
+      row('Intel edge', m.intel_edge), row('Rival strength', m.rival_strength),
     ];
     const dev = [
-      row('GDP index', m.gdp_index),
-      row('Trade & supply chains', m.trade_supply_chains),
-      row('Maritime security', m.maritime_security),
-      row('Domestic stability', m.domestic_stability),
-      row('Tech & infrastructure', m.tech_infrastructure),
-      row('Conflict intensity', m.intensity, m.intensity >= 60),
+      row('GDP index', m.gdp_index), row('Trade & supply chains', m.trade_supply_chains),
+      row('Maritime security', m.maritime_security), row('Domestic stability', m.domestic_stability),
+      row('Tech & infrastructure', m.tech_infrastructure), row('Conflict intensity', m.intensity, m.intensity >= 60),
     ];
     const sepA = `<div class="metric-sep">${era3 ? 'DEVELOPMENT (ERA III FOCUS)' : 'THEATER'}</div>`;
     const sepB = `<div class="metric-sep">${era3 ? 'THEATER' : 'DEVELOPMENT'}</div>`;
@@ -349,21 +422,106 @@
     const p = S.view.pressure;
     $('metricsMeta').textContent = `ceasefire ${fmt(p.ceasefire, 2)} · neutrality ${fmt(p.neutrality, 2)} · drawdown ${fmt(p.drawdown, 2)}`;
   }
-
   function drawCharts() {
-    if (!S.view) return;
+    if (!S.view || S.tab !== 'stats') return;
     S.chart = S.chart || S.game.charts();
     renderLegend($('chartLegend'), S.chart.series);
     renderLineChart($('lineChart'), $('chartTip'), S.chart, { range: S.range, tableEl: $('chartTable') });
     renderRadar($('radarChart'), $('radarTip'), S.view.radar, { legendEl: $('radarLegend'), tableEl: $('radarTable') });
   }
 
+  // ---------------------------------------------------------------------------------------------- tabs
+  function showTab(name, { focus = false } = {}) {
+    if (!TABS.includes(name)) name = 'board';
+    S.tab = name;
+    for (const t of TABS) {
+      const pane = $(`pane${t[0].toUpperCase()}${t.slice(1)}`);
+      const btn = $(`tab${t[0].toUpperCase()}${t.slice(1)}`);
+      pane.hidden = t !== name;
+      btn.setAttribute('aria-selected', String(t === name));
+      btn.tabIndex = t === name ? 0 : -1;
+      if (t === name && focus) btn.focus();
+    }
+    store.set(TAB_KEY, name);
+    if (name === 'board') renderMap();
+    if (name === 'stats') drawCharts();
+    if (name === 'log') applyCipher($('feed'), S.cipher);
+  }
+
+  // ---------------------------------------------------------------------------------------------- turn-start news
+  const KICK_CLASS = [
+    [/^ENEMY OP SUCCEEDS|^OBJECTIVE FAILED|^DEFECTION|^HERO LOST/, 'bad'],
+    [/^ENEMY OP REPELLED|^OBJECTIVE MET|^WON OVER/, 'good'],
+    [/^HERO/, 'hero'],
+    [/^OFF-ROAD|^HISTORY HOLDS/, 'fork'],
+    [/^INTEL|^NEW ORDERS/, 'intel'],
+    [/^RELATIONS/, 'rel'],
+  ];
+  /** One dispatch → one or more news cards ({kicker, text, cls}). INTEL dispatches carry several notes. */
+  function cardsFor(a) {
+    if (a.kind === 'INTEL') {
+      return a.text.split(' ▸ ').map((piece) => {
+        const m = piece.match(/^([A-Z][A-Z -]+):\s*(.*)$/);
+        const kicker = m ? m[1] : 'INTEL';
+        const cls = (KICK_CLASS.find(([re]) => re.test(kicker)) || [null, 'intel'])[1];
+        return { kicker, text: m ? m[2] : piece, cls };
+      });
+    }
+    if (a.kind === 'OUTCOME') {
+      return [{ kicker: `${a.section ? secLabel(a.section) : 'FRONT'} · ${a.success === false ? 'SETBACK' : 'SUCCESS'}`, text: a.text,
+        cls: a.success === false ? 'bad' : 'good' }];
+    }
+    if (a.kind === 'BLACK SWAN') return [{ kicker: 'BLACK SWAN', text: a.text, cls: 'swan' }];
+    if (a.kind === 'BRIEFING') {
+      const m = a.text.match(/^(HERO JOINS):\s*(.*)$/);
+      return [{ kicker: m ? m[1] : 'BRIEFING', text: m ? m[2] : a.text, cls: m ? 'hero' : 'brief' }];
+    }
+    const cat = a.category === 'status' ? 'STATUS CHANGE' : a.category === 'anchor' ? 'HISTORY' : a.category === 'final' ? 'CAMPAIGN END' : 'REPORT';
+    return [{ kicker: cat, text: a.text, cls: a.category === 'status' ? 'status' : 'history' }];
+  }
+  function newsCard(c) {
+    return `<article class="ncard ncard-${esc(c.cls)}"><span class="ncard-kick">${esc(c.kicker)}</span><p class="ncard-text">${esc(c.text)}</p></article>`;
+  }
+  function dueNow() {
+    return S.view.backlog.filter((x) => x.months === 0 && x.kind !== 'era');
+  }
+  function openNews({ kicker, title, intro = '', cards = [], res = null }) {
+    const due = dueNow();
+    const dueHtml = due.length
+      ? `<div class="news-due"><b>THIS MONTH</b><ul>${due.map((x) => `<li>${esc(BACKLOG_ICON[x.kind] || '•')} ${esc(x.title)}: ${esc(x.what)}</li>`).join('')}</ul></div>`
+      : '';
+    $('newsKicker').textContent = kicker;
+    $('newsTitle').textContent = title;
+    $('newsBody').innerHTML = (intro ? `<p class="news-intro">${esc(intro)}</p>` : '')
+      + (res ? `<div class="results news-results">${resultsStrip(res)}</div>` : '')
+      + `<div class="ncards">${cards.map(newsCard).join('')}</div>` + dueHtml;
+    $('newsOverlay').hidden = false;
+    $('btnNewsClose').focus();
+  }
+  function closeNews() {
+    if ($('newsOverlay').hidden) return;
+    $('newsOverlay').hidden = true;
+    if (S.tab === 'board') $('btnEnd').focus({ preventScroll: true });
+  }
+  function newsForResolution(res, extraIntro = '') {
+    const wins = res.results.filter((x) => x.success).length;
+    const cards = res.announcements.flatMap(cardsFor);
+    openNews({
+      kicker: `${res.ym} RESOLVED · ${S.view.clock.ym} BEGINS`,
+      title: `News for ${S.view.clock.ym}`,
+      intro: `${extraIntro}${wins}/5 sections succeeded · control ${fmt(res.control_before)}% → ${fmt(res.control_after)}%.`,
+      cards, res,
+    });
+  }
+
   // ---------------------------------------------------------------------------------------------- apply view
   function applyView(view, { flash = false, full = true } = {}) {
     S.view = view;
-    if (S.selected && !view.dice.some((d) => d.die_id === S.selected && !d.section)) S.selected = null;
+    const ids = view.dice.concat(view.hero_dice).filter((d) => !d.section).map((d) => d.die_id);
+    if (S.selected && !ids.includes(S.selected)) S.selected = null;
     renderHeader();
     renderBoard();
+    renderMap();
     if (!full) return;
     S.chart = null;
     S.feedLimit = 24;
@@ -388,7 +546,6 @@
     const v = act(() => S.game.assign(dieId, section));
     if (v) applyView(v, { full: false });
   }
-
   function sectionTapped(sec) {
     if (!S.view || S.view.game.finished) return;
     let dieId = S.selected;
@@ -402,17 +559,16 @@
     }
     commit(dieId, sec);
   }
-
   function dieTapped(dieId, inSection) {
     if (inSection) {
       commit(dieId, null);
       return;
     }
     S.selected = S.selected === dieId ? null : dieId;
-    renderBoard();
+    renderTray();
+    renderSections();
     if (S.selected) document.querySelector(`#tray .die[data-die="${CSS.escape(S.selected)}"]`)?.focus();
   }
-
   function advisorPlace() {
     if (!S.view || S.view.game.finished) return;
     S.selected = null;
@@ -423,25 +579,19 @@
     });
     if (v) applyView(v, { full: false });
   }
-
   function returnAll() {
     if (!S.view || S.view.game.finished) return;
     S.selected = null;
     const v = act(() => S.game.clear());
     if (v) applyView(v, { full: false });
   }
-
   function endTurn() {
     if (S.busy || !S.view || S.view.game.finished) return;
     const r = act(() => S.game.endTurn());
     if (!r) return;
     applyView(r.game, { flash: true });
-    const res = r.resolution;
-    const wins = res.results.filter((x) => x.success).length;
-    const swan = res.black_swan ? ` · BLACK SWAN: ${res.black_swan.name}` : '';
-    toast(`${res.ym} resolved: ${wins}/5 sections succeeded · control ${fmt(res.control_after)}%${swan}`);
+    newsForResolution(r.resolution);
   }
-
   async function fastSim(months) {
     if (S.busy || !S.view || S.view.game.finished) return;
     setBusy(true);
@@ -453,13 +603,20 @@
       const first = r.summary[0];
       const last = r.summary[r.summary.length - 1];
       const swans = r.summary.filter((x) => x.swan).map((x) => x.swan);
-      toast(`FAST-SIM ${r.months} months (${first ? first.ym : ''} → ${last ? last.ym : ''}) · control ${last ? fmt(last.control) : '—'}%`
-        + (swans.length ? ` · ${swans.join(', ')}` : ''));
+      const transitions = r.summary.flatMap((x) => x.transitions.map((t) => ({ kicker: `STATUS · ${x.ym}`, text: t, cls: 'status' })));
+      const lastRes = r.game.last_resolution;
+      const intro = `FAST-SIM ${r.months} months (${first ? first.ym : ''} → ${last ? last.ym : ''}), the advisor placed your dice. `
+        + (swans.length ? `Black swans: ${swans.join(', ')}. ` : '') + 'Last month: ';
+      const cards = transitions.concat(lastRes ? lastRes.announcements.flatMap(cardsFor) : []);
+      if (lastRes) {
+        const wins = lastRes.results.filter((x) => x.success).length;
+        openNews({ kicker: `FAST-SIM · ${S.view.clock.ym} BEGINS`, title: `News for ${S.view.clock.ym}`,
+          intro: `${intro}${wins}/5 sections succeeded · control ${fmt(lastRes.control_after)}%. Full history in the LOG tab.`, cards, res: lastRes });
+      }
     } finally {
       setBusy(false);
     }
   }
-
   function loadOlder() {
     S.feedLimit += 60;
     renderFeed();
@@ -479,7 +636,6 @@
     $('facNorth').innerHTML = list.filter((f) => f.bloc === 'north').map(card).join('');
     $('facSouth').innerHTML = list.filter((f) => f.bloc === 'south').map(card).join('');
   }
-
   function openNew() {
     $('newOverlay').hidden = false;
     const fac = S.view ? S.view.game.faction : 'viet_minh';
@@ -488,12 +644,10 @@
     $('newForm').querySelector('select[name="dice"]').value = String(S.view ? S.view.game.dice_count : 5);
     $('newForm').querySelector('input[name="faction"]:checked')?.focus();
   }
-
   function closeNew() {
     $('newOverlay').hidden = true;
     $('btnNew').focus();
   }
-
   function submitNew(ev) {
     ev.preventDefault();
     const fd = new FormData($('newForm'));
@@ -504,11 +658,24 @@
     S.selected = null;
     applyView(v);
     closeNew();
-    toast(`New game · seed ${v.game.seed} · ${v.faction.name}`);
+    showTab('board');
+    const brief = v.feed.filter((a) => a.kind === 'BRIEFING').slice().reverse();
+    openNews({ kicker: `NEW CAMPAIGN · SEED ${v.game.seed}`, title: `${v.faction.name} · ${v.clock.ym}`,
+      intro: 'Read your briefing, then take command.', cards: brief.flatMap(cardsFor) });
   }
 
   // ---------------------------------------------------------------------------------------------- wiring
   function bind() {
+    $('tabs').addEventListener('click', (ev) => {
+      const b = ev.target.closest('.tab');
+      if (b) showTab(b.dataset.tab);
+    });
+    $('tabs').addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
+      const i = TABS.indexOf(S.tab);
+      showTab(TABS[(i + (ev.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length], { focus: true });
+      ev.preventDefault();
+    });
     $('tray').addEventListener('click', (ev) => {
       const b = ev.target.closest('.die');
       if (b) dieTapped(b.dataset.die, false);
@@ -525,9 +692,15 @@
       const hit = ev.target.closest('.sec-hit');
       if (hit) sectionTapped(hit.dataset.sec);
     });
-    $('plan').addEventListener('click', (ev) => {
+    $('backlog').addEventListener('click', (ev) => {
       const b = ev.target.closest('.stance-btn');
       if (b) stanceTapped(b.dataset.fork, b.dataset.stance);
+    });
+    $('btnMapSize').addEventListener('click', () => {
+      const big = !$('mapWrap').classList.contains('big');
+      $('mapWrap').classList.toggle('big', big);
+      $('btnMapSize').setAttribute('aria-pressed', String(big));
+      $('btnMapSize').textContent = big ? '[ SHRINK ]' : '[ ENLARGE ]';
     });
     $('btnEnd').addEventListener('click', endTurn);
     $('btnSimQ').addEventListener('click', () => fastSim(3));
@@ -539,6 +712,8 @@
     $('btnNewCancel').addEventListener('click', closeNew);
     $('newForm').addEventListener('submit', submitNew);
     $('newOverlay').addEventListener('click', (ev) => { if (ev.target === $('newOverlay')) closeNew(); });
+    $('btnNewsClose').addEventListener('click', closeNews);
+    $('newsOverlay').addEventListener('click', (ev) => { if (ev.target === $('newsOverlay')) closeNews(); });
     $('btnCipher').addEventListener('click', () => {
       S.cipher = !S.cipher;
       saveCipherPref(S.cipher);
@@ -554,12 +729,16 @@
       });
     }
     document.addEventListener('keydown', (ev) => {
+      if (!$('newsOverlay').hidden) {
+        if (ev.key === 'Escape' || ev.key === 'Enter') { closeNews(); ev.preventDefault(); }
+        return;
+      }
       if (!$('newOverlay').hidden) {
         if (ev.key === 'Escape') closeNew();
         return;
       }
       if (ev.target.closest && ev.target.closest('input, select, textarea')) return;
-      if (/^[1-5]$/.test(ev.key) && S.view) {
+      if (/^[1-5]$/.test(ev.key) && S.view && S.tab === 'board') {
         sectionTapped(SECTION_ORDER[Number(ev.key) - 1]);
         ev.preventDefault();
       } else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
@@ -567,7 +746,8 @@
         ev.preventDefault();
       } else if (ev.key === 'Escape' && S.selected) {
         S.selected = null;
-        renderBoard();
+        renderTray();
+        renderSections();
       }
     });
     let pending = false;
@@ -594,7 +774,15 @@
     renderCipherButton();
     try {
       S.game = new Game();
+      S.tab = TABS.includes(store.get(TAB_KEY)) ? store.get(TAB_KEY) : 'board';
       applyView(S.game.view());
+      showTab(S.tab);
+      // A brand-new campaign opens with its briefing as the first news.
+      if (!S.view.last_resolution && !S.view.game.finished) {
+        const brief = S.view.feed.filter((a) => a.kind === 'BRIEFING').slice().reverse();
+        openNews({ kicker: 'BRIEFING', title: `${S.view.faction.name} · ${S.view.clock.ym}`,
+          intro: 'Read your briefing, then take command. Tap NEW GAME to pick another faction.', cards: brief.flatMap(cardsFor) });
+      }
     } catch (err) {
       $('statusLine').textContent = `Could not start the game: ${err && err.message ? err.message : err}`;
     }

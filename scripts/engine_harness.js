@@ -383,6 +383,75 @@ for (const side of ['north', 'south']) {
   out.relations = R;
 }
 
+// ------------------------------------------------------------------------------------------------ heroes & backlog
+{
+  const H = {};
+  const playTo = (g, y, m) => { while (g.save.state.turn < E.turnOf(y, m)) g.fastSim(1, 'hold'); };
+  // Opening heroes and their D20s.
+  {
+    const g = new E.Game(E.memoryStorage());
+    const v = g.newGame({ seed: 21, faction: 'viet_minh' });
+    H.start = { active: v.heroes.active.map((h) => h.key), dice: v.hero_dice.map((d) => [d.sides, d.value]),
+      briefing: v.feed.some((a) => /HERO JOINS: Vo Nguyen Giap/.test(a.text)), d6: v.dice.length };
+    // Committing a hero die raises the section's odds by floor(v/2) (+5 in the specialty).
+    const hd = v.hero_dice[0];
+    const base = v.sections.find((x) => x.key === 'MILITARY').boosted;
+    const v2 = g.assign(hd.die_id, 'MILITARY');
+    const sec = v2.sections.find((x) => x.key === 'MILITARY');
+    const spec = v2.heroes.active.find((x) => x.key === hd.hero).spec === 'MILITARY' ? 5 : 0;
+    H.bonus = { base, after: sec.boosted, expected: Math.min(95, base + (hd.value <= 1 ? 0 : Math.floor(hd.value / 2) + spec)),
+      heroDiceShown: sec.hero_dice.length };
+    g.assign(hd.die_id, null);
+    // A natural 20 cannot fail: force the value and resolve the month.
+    g.save.state.heroes.dice[0].value = 20;
+    g.assign(g.save.state.heroes.dice[0].die_id, 'COVERT');
+    const res = g.endTurn().resolution.results.find((x) => x.section === 'COVERT');
+    H.sure = { success: res.success, sure: res.sure, heroes: res.heroes };
+    let unknown = false;
+    try { g.assign('T999-H-nobody', 'MILITARY'); } catch (e) { unknown = e instanceof E.GameError; }
+    H.unknownRejected = unknown;
+  }
+  // Across campaigns: heroes join, retire at the end of their window, and some are lost; Era III archetypes appear.
+  {
+    let joined = 0, lost = 0, retired = 0, archetypes = 0, maxActive = 0, women = 0, foreign = 0;
+    const fates = new Set();
+    for (const f of E.factionList()) {
+      const g = new E.Game(E.memoryStorage());
+      g.newGame({ seed: 31, faction: f.key });
+      while (!g.save.state.finished) {
+        g.fastSim(24, 'advisor');
+        maxActive = Math.max(maxActive, g.view().heroes.active.length);
+      }
+      const hv = g.view().heroes;
+      for (const h of hv.active.concat(hv.gone)) {
+        joined += 1;
+        if (h.status === 'lost') { lost += 1; fates.add(h.fate); }
+        if (h.status === 'retired') retired += 1;
+        if (/^The /.test(h.name)) archetypes += 1;
+        if (h.gender === 'f') women += 1;
+        if (h.origin === 'foreign') foreign += 1;
+      }
+    }
+    H.campaigns = { joined, lost, retired, archetypes, maxActive, women, foreign, fates: fates.size };
+  }
+  // Roster data: every hero has a known section, gender, origin, faction list and a window inside the campaign.
+  H.roster = { count: E.HEROES.length, bad: E.HEROES.filter((h) => !E.SECTIONS.includes(h.spec) || !['f', 'm'].includes(h.gender)
+    || !['local', 'foreign'].includes(h.origin) || !(h.for === 'any' || h.for.every((k) => E.FACTIONS[k]))
+    || E.turnOf(h.active[0][0], h.active[0][1]) > E.turnOf(h.active[1][0], h.active[1][1])).map((h) => h.key),
+    women: E.HEROES.filter((h) => h.gender === 'f').length, foreign: E.HEROES.filter((h) => h.origin === 'foreign').length };
+  // Backlog: Operation Lea is listed with its counter section before it lands; items are sorted soonest first.
+  {
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 44, faction: 'viet_minh' });
+    playTo(g, 1947, 8);
+    const bl = g.view().backlog;
+    const lea = bl.find((x) => x.kind === 'enemy_op' && x.title === 'Operation Lea');
+    H.backlog = { n: bl.length, lea: lea ? { months: lea.months, section: lea.section, fail: lea.fail } : null,
+      sorted: bl.every((x, i) => i === 0 || bl[i - 1].months <= x.months), kinds: [...new Set(bl.map((x) => x.kind))] };
+  }
+  out.heroes = H;
+}
+
 // ------------------------------------------------------------------------------------------------ determinism
 {
   const runs = [0, 1].map(() => {

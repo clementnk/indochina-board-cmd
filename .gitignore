@@ -9,3 +9,6 @@ __pycache__/
 .idea/
 .vscode/
 .claude/settings.local.json
+
+# Reference screenshots for UI work (not published)
+example images/

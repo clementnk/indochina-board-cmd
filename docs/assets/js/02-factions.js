@@ -5,7 +5,8 @@
 //   FORKS        each faction's decision points: meet the test to go off-road, miss it and history repeats;
 //   RIVAL_OPS    the rival's historical playbook (intel ahead, a dice contest in the op month);
 //   IMPROVISED_OPS what the rival does instead once the war has left the historical path;
-//   ACTORS/PATRONS/REL_*  relations: other factions and foreign patrons, their scores toward you and history's shifts.
+//   ACTORS/PATRONS/REL_*  relations: other factions and foreign patrons, their scores toward you and history's shifts;
+//   HEROES/HERO_FATES     heroes & influencers who roll a bonus D20 and can be lost.
 // Pure data (plus small name functions); 03-engine.js evaluates it deterministically.
 (function (root) {
   'use strict';
@@ -641,6 +642,98 @@
     rv([2023, 9], 'any', 'washington', 15, 'A comprehensive strategic partnership is signed with Washington.'),
   ];
 
+  // ============================================================================================ 5) heroes & influencers
+  // Historical figures (all deceased) and, for 1976+, unnamed archetypes. A hero joins the faction in `for` (or
+  // 'any') when its window opens, up to 3 at a time, and leaves when the window closes. Each month an active hero
+  // rolls a D20 the player can commit to a section like a die: +1% per 2 points, +5% in its specialty (`spec`),
+  // a natural 20 cannot fail, a natural 1 gives nothing and exposes the hero. Committed heroes risk being lost
+  // (about 1.5%/month in wartime MILITARY/COVERT, +15% on a natural 1; enemy ops that succeed hit one 10% of the time):
+  // `type` picks the fates (field: killed/wounded, covert: captured, political: falls, civil: leaves).
+  //   gender: 'f' | 'm'; origin: 'local' | 'foreign' (with `nation`).
+  const hero = (key, name, role, gender, origin, nation, forF, from, to, spec, type, bio) =>
+    ({ key, name, role, gender, origin, nation, for: forF, active: [from, to], spec, type, bio });
+  const HEROES = [
+    // ---------------------------------------------------------------- revolutionary bloc
+    hero('giap', 'Vo Nguyen Giap', 'Commander-in-chief', 'm', 'local', null, ['viet_minh', 'nlf'], [1945, 9], [1975, 12],
+      'MILITARY', 'field', 'A history teacher turned general who built the People\'s Army from a platoon.'),
+    hero('nguyen_thi_dinh', 'Nguyen Thi Dinh', 'Guerrilla leader of Ben Tre', 'f', 'local', null, ['nlf', 'viet_minh'],
+      [1945, 9], [1975, 12], 'COVERT', 'field', 'Organizer of the 1960 Ben Tre uprising, later deputy commander of the southern forces.'),
+    hero('mac_thi_buoi', 'Mac Thi Buoi', 'Delta guerrilla', 'f', 'local', null, ['viet_minh'], [1948, 1], [1951, 12],
+      'COVERT', 'field', 'A young guerrilla of the Red River Delta, remembered as a heroine of the resistance.'),
+    hero('ton_that_tung', 'Ton That Tung', 'Surgeon', 'm', 'local', null, ['viet_minh', 'nlf'], [1946, 1], [1975, 12],
+      'ECONOMY', 'civil', 'A pioneering liver surgeon who ran the field hospitals of the resistance.'),
+    hero('pham_van_dong', 'Pham Van Dong', 'Chief negotiator, then premier', 'm', 'local', null, ['viet_minh'], [1954, 1], [1975, 12],
+      'DIPLOMACY', 'political', 'Led the delegation at Geneva and the government for three decades.'),
+    hero('wei_guoqing', 'Wei Guoqing', 'Chief Chinese military adviser', 'm', 'foreign', 'China', ['viet_minh', 'pathet_lao'],
+      [1950, 7], [1954, 12], 'LOGISTICS', 'field', 'Head of the Chinese military advisory group in the Viet Bac.'),
+    hero('burchett', 'Wilfred Burchett', 'War correspondent', 'm', 'foreign', 'Australia', ['viet_minh', 'nlf', 'pathet_lao'],
+      [1954, 3], [1975, 4], 'DIPLOMACY', 'civil', 'An Australian journalist who reported the war from the revolutionary side.'),
+    hero('nguyen_huu_tho', 'Nguyen Huu Tho', 'Chairman of the NLF', 'm', 'local', null, ['nlf'], [1960, 12], [1975, 12],
+      'DIPLOMACY', 'political', 'A Saigon lawyer who became the public face of the National Liberation Front.'),
+    hero('souphanouvong', 'Souphanouvong', 'The Red Prince', 'm', 'local', null, ['pathet_lao'], [1945, 9], [1975, 12],
+      'DIPLOMACY', 'political', 'A royal prince and engineer who led the Lao Issara left, then the Pathet Lao.'),
+    hero('kaysone', 'Kaysone Phomvihane', 'Pathet Lao commander', 'm', 'local', null, ['pathet_lao'], [1949, 1], [1975, 12],
+      'MILITARY', 'field', 'Founder of the Lao resistance army and its party leader.'),
+    // ---------------------------------------------------------------- Western-aligned bloc
+    hero('leclerc', 'Philippe Leclerc', 'Expeditionary commander', 'm', 'foreign', 'France',
+      ['french_union', 'cao_dai', 'hoa_hao', 'royal_lao'], [1945, 10], [1946, 7], 'MILITARY', 'field',
+      'The liberator of Paris, sent to restore French rule; he soon argued for negotiation.'),
+    hero('de_lattre', 'Jean de Lattre de Tassigny', 'High commissioner and commander', 'm', 'foreign', 'France',
+      ['french_union', 'state_of_vietnam', 'royal_lao'], [1950, 12], [1951, 11], 'MILITARY', 'field',
+      'A flamboyant general who restored French morale in 1951.'),
+    hero('friang', 'Brigitte Friang', 'War correspondent and paratrooper', 'f', 'foreign', 'France',
+      ['french_union', 'state_of_vietnam'], [1951, 1], [1954, 7], 'DIPLOMACY', 'civil',
+      'A Resistance veteran who jumped with the paratroopers to report the war.'),
+    hero('de_galard', 'Genevieve de Galard', 'Flight nurse', 'f', 'foreign', 'France', ['french_union'], [1953, 6], [1954, 7],
+      'ECONOMY', 'civil', 'The only woman in the besieged valley, caring for the wounded to the end.'),
+    hero('bao_dai', 'Bao Dai', 'Head of state', 'm', 'local', null, ['state_of_vietnam', 'french_union', 'cao_dai', 'hoa_hao'],
+      [1949, 3], [1955, 10], 'DIPLOMACY', 'political', 'The last emperor, returned as head of the State of Vietnam.'),
+    hero('lansdale', 'Edward Lansdale', 'CIA adviser', 'm', 'foreign', 'United States', ['state_of_vietnam', 'royal_lao'],
+      [1954, 6], [1956, 12], 'COVERT', 'covert', 'An advertising man turned counterinsurgency adviser.'),
+    hero('dooley', 'Tom Dooley', 'Navy doctor and author', 'm', 'foreign', 'United States', ['state_of_vietnam', 'royal_lao'],
+      [1954, 8], [1960, 12], 'ECONOMY', 'civil', 'A doctor who treated refugees and ran jungle clinics.'),
+    hero('madame_nhu', 'Tran Le Xuan (Madame Nhu)', 'First lady', 'f', 'local', null, ['state_of_vietnam'], [1955, 10], [1963, 10],
+      'DIPLOMACY', 'political', 'The outspoken sister-in-law of the president and head of the Women\'s Solidarity Movement.'),
+    hero('vann', 'John Paul Vann', 'Field adviser', 'm', 'foreign', 'United States', ['state_of_vietnam'], [1962, 3], [1972, 6],
+      'COVERT', 'field', 'An outspoken adviser who spent a decade in the field.'),
+    hero('truong', 'Ngo Quang Truong', 'Corps commander', 'm', 'local', null, ['state_of_vietnam'], [1966, 1], [1975, 4],
+      'MILITARY', 'field', 'Widely regarded as the ablest southern general.'),
+    hero('abrams', 'Creighton Abrams', 'Allied commander', 'm', 'foreign', 'United States', ['state_of_vietnam'], [1968, 6], [1972, 6],
+      'LOGISTICS', 'field', 'The tank commander who ran the allied war during the drawdown.'),
+    hero('pham_cong_tac', 'Pham Cong Tac', 'Head of the Cao Dai', 'm', 'local', null, ['cao_dai'], [1945, 9], [1956, 2],
+      'DIPLOMACY', 'political', 'Spiritual leader of the Tay Ninh Holy See.'),
+    hero('trinh_minh_the', 'Trinh Minh The', 'Cao Dai colonel', 'm', 'local', null, ['cao_dai', 'state_of_vietnam'],
+      [1945, 9], [1955, 5], 'MILITARY', 'field', 'A young commander who led his own Cao Dai force.'),
+    hero('ba_cut', 'Le Quang Vinh (Ba Cut)', 'Hoa Hao commander', 'm', 'local', null, ['hoa_hao'], [1945, 9], [1956, 4],
+      'MILITARY', 'field', 'A fierce, unpredictable sect commander of the western Delta.'),
+    hero('tran_van_soai', 'Tran Van Soai', 'Hoa Hao general', 'm', 'local', null, ['hoa_hao'], [1945, 9], [1956, 4],
+      'ECONOMY', 'political', 'The sect general who controlled the rice trade of the Bassac.'),
+    hero('souvanna', 'Souvanna Phouma', 'Neutralist prime minister', 'm', 'local', null, ['royal_lao'], [1951, 1], [1975, 12],
+      'DIPLOMACY', 'political', 'A prince who spent two decades trying to keep Laos neutral.'),
+    hero('vang_pao', 'Vang Pao', 'Hmong general', 'm', 'local', null, ['royal_lao'], [1960, 1], [1975, 5],
+      'MILITARY', 'field', 'Commander of the Hmong forces in the northern mountains.'),
+    // ---------------------------------------------------------------- Era III archetypes (no real persons)
+    hero('economist', 'The reform economist', 'Architect of market reform', 'f', 'local', null, 'any', [1980, 1], [2010, 12],
+      'ECONOMY', 'civil', 'A planner who argues the country out of rationing and into markets.'),
+    hero('journalist', 'The investigative journalist', 'Watchdog of the provinces', 'f', 'local', null, 'any', [1990, 1], [2025, 12],
+      'COVERT', 'civil', 'Exposes corruption and keeps local officials honest, at some risk.'),
+    hero('port_tycoon', 'The port tycoon', 'Builder of container terminals', 'm', 'local', null, 'any', [1995, 1], [2025, 12],
+      'LOGISTICS', 'civil', 'Turns river ports into deep-water container hubs.'),
+    hero('sea_lawyer', 'The maritime-law scholar', 'Voice on the South China Sea', 'm', 'local', null, 'any', [2009, 1], [2025, 12],
+      'DIPLOMACY', 'civil', 'Argues the country\'s maritime claims in courts and conferences.'),
+    hero('returnee', 'The returnee founder', 'Tech founder back from abroad', 'f', 'foreign', 'diaspora', 'any', [2005, 1], [2025, 12],
+      'MILITARY', 'civil', 'Comes home from Silicon Valley to build a software company.'),
+    hero('chip_engineer', 'The foreign chip engineer', 'Semiconductor plant lead', 'm', 'foreign', 'abroad', 'any', [2012, 1], [2025, 12],
+      'MILITARY', 'civil', 'Brings a chip-packaging plant and its know-how.'),
+  ];
+  /** Fates by hero type when a hero is lost. Phrased neutrally; these are alternate-history outcomes. */
+  const HERO_FATES = {
+    field: ['is killed in action', 'is badly wounded and evacuated', 'is captured in an ambush'],
+    covert: ['is captured by enemy security', 'has their cover blown and is withdrawn', 'disappears behind enemy lines'],
+    political: ['falls from power in an intrigue', 'is forced into exile', 'is sidelined by rivals'],
+    civil: ['falls gravely ill', 'leaves the country', 'is silenced and withdraws from public life'],
+  };
+
   BC.factions = { FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, IMPROVISED_OPS, ACTORS, PATRONS, REL_START,
-    REL_ERA3, REL_EVENTS };
+    REL_ERA3, REL_EVENTS, HEROES, HERO_FATES };
 })(typeof window !== 'undefined' ? window : globalThis);

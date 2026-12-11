@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#0b0d10">
+  <meta name="theme-color" content="#14110d">
   <meta name="color-scheme" content="dark">
   <title>BOARD_CMD // 1945–2025</title>
   <meta name="description" content="INDOCHINA-2025 // BOARD_CMD: a fast, zero-AI, browser-only monthly dice-allocation strategy board game spanning September 1945 to December 2025.">
@@ -14,13 +14,14 @@
   <meta name="apple-mobile-web-app-title" content="BOARD_CMD">
   <link rel="manifest" href="./manifest.json">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png">
-  <link rel="stylesheet" href="./assets/css/style.css?v=7">
+  <link rel="stylesheet" href="./assets/css/style.css?v=8">
 </head>
 <body>
   <a class="skip" href="#tray">Skip to dice tray</a>
 
   <header class="hdr" id="hdr">
     <div class="hdr-row">
+      <span class="status-flag" id="statusFlag" aria-hidden="true"></span>
       <h1 class="brand"><span class="brand-a">INDOCHINA-2025</span><span class="brand-b">// BOARD_CMD</span></h1>
       <div class="hdr-actions" role="group" aria-label="Game controls">
         <button class="btn" id="btnNew" type="button">[ NEW GAME ]</button>
@@ -36,45 +37,69 @@
       <div class="stat"><dt>ECONOMY</dt><dd id="stEconomy">—</dd></div>
       <div class="stat"><dt>SCORE</dt><dd id="stScore">—</dd></div>
     </dl>
-    <div class="status-row">
-      <span class="status-flag" id="statusFlag" aria-hidden="true"></span>
-      <p class="status-line" id="statusLine">Loading the board…</p>
-    </div>
+    <p class="status-line" id="statusLine">Loading the board…</p>
   </header>
 
+  <!-- ============================================================ tabs -->
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Game views">
+    <button class="tab" type="button" role="tab" id="tabBoard" data-tab="board" aria-controls="paneBoard" aria-selected="true"><span class="tab-ico" aria-hidden="true">⚑</span>BOARD</button>
+    <button class="tab" type="button" role="tab" id="tabBacklog" data-tab="backlog" aria-controls="paneBacklog" aria-selected="false"><span class="tab-ico" aria-hidden="true">⏳</span>BACKLOG<span class="tab-badge" id="backlogBadge" hidden></span></button>
+    <button class="tab" type="button" role="tab" id="tabRelations" data-tab="relations" aria-controls="paneRelations" aria-selected="false"><span class="tab-ico" aria-hidden="true">🤝</span>FACTIONS</button>
+    <button class="tab" type="button" role="tab" id="tabLog" data-tab="log" aria-controls="paneLog" aria-selected="false"><span class="tab-ico" aria-hidden="true">📜</span>LOG</button>
+    <button class="tab" type="button" role="tab" id="tabStats" data-tab="stats" aria-controls="paneStats" aria-selected="false"><span class="tab-ico" aria-hidden="true">📈</span>STATS</button>
+  </nav>
+
   <main class="board" id="board">
-    <!-- ============================================================ dice tray & sections -->
-    <section class="col col-play" aria-labelledby="trayTitle">
-      <div class="panel tray-panel">
+    <!-- ============================================================ BOARD: map + dice + sections -->
+    <section class="pane pane-board" id="paneBoard" role="tabpanel" aria-labelledby="tabBoard">
+      <div class="panel map-panel">
         <div class="panel-head">
-          <h2 class="panel-title" id="trayTitle">DICE POOL</h2>
-          <span class="panel-meta" id="trayMeta">—</span>
+          <h2 class="panel-title">THEATER MAP</h2>
+          <button class="btn btn-small btn-toggle" id="btnMapSize" type="button" aria-pressed="false">[ ENLARGE ]</button>
         </div>
-        <p class="hint" id="trayHint">Tap a die, then tap a section. Tap a committed die to return it.</p>
-        <div class="tray" id="tray" role="listbox" aria-label="Unassigned dice" tabindex="-1"></div>
-        <div class="tray-tools">
-          <button class="btn btn-small" id="btnAutoPlace" type="button">[ ADVISOR PLACE ]</button>
-          <button class="btn btn-small" id="btnClear" type="button">[ RETURN ALL ]</button>
+        <div class="map-wrap" id="mapWrap">
+          <svg class="board-map" id="boardMap" role="img" aria-label="Stylized theater map: control of each region, the front line and the forces on it"></svg>
         </div>
       </div>
 
-      <div class="sections" id="sections" aria-label="Theater sections"></div>
+      <div class="col col-play">
+        <div class="panel tray-panel">
+          <div class="panel-head">
+            <h2 class="panel-title" id="trayTitle">DICE POOL</h2>
+            <span class="panel-meta" id="trayMeta">—</span>
+          </div>
+          <p class="hint" id="trayHint">Tap a die, then tap a section. Tap a committed die to return it.</p>
+          <div class="tray" id="tray" role="listbox" aria-label="Unassigned dice" tabindex="-1"></div>
+          <div class="heroes" id="heroes" aria-label="Heroes and influencers"></div>
+          <div class="tray-tools">
+            <button class="btn btn-small" id="btnAutoPlace" type="button">[ ADVISOR PLACE ]</button>
+            <button class="btn btn-small" id="btnClear" type="button">[ RETURN ALL ]</button>
+          </div>
+        </div>
 
-      <div class="endbar" id="endbar">
-        <div class="endbar-info" id="endbarInfo">0 dice committed</div>
-        <button class="btn btn-end" id="btnEnd" type="button">[ END TURN → NEXT MONTH ]</button>
+        <div class="sections" id="sections" aria-label="Theater sections"></div>
+
+        <div class="endbar" id="endbar">
+          <div class="endbar-info" id="endbarInfo">0 dice committed</div>
+          <button class="btn btn-end" id="btnEnd" type="button">[ END TURN → NEXT MONTH ]</button>
+        </div>
       </div>
     </section>
 
-    <!-- ============================================================ monthly dispatch -->
-    <section class="col col-feed" aria-labelledby="feedTitle">
-      <div class="panel plan-panel" aria-labelledby="planTitle">
+    <!-- ============================================================ BACKLOG -->
+    <section class="pane" id="paneBacklog" role="tabpanel" aria-labelledby="tabBacklog" hidden>
+      <div class="panel">
         <div class="panel-head">
-          <h2 class="panel-title" id="planTitle">COMMAND PLAN</h2>
-          <span class="panel-meta" id="planMeta">—</span>
+          <h2 class="panel-title">BACKLOG</h2>
+          <span class="panel-meta" id="backlogMeta">—</span>
         </div>
-        <div class="plan" id="plan"></div>
+        <p class="hint">Everything still running, soonest first. Handle each before its month comes, or it fails or turns out differently.</p>
+        <div class="backlog" id="backlog"></div>
       </div>
+    </section>
+
+    <!-- ============================================================ FACTIONS: relations + heroes -->
+    <section class="pane pane-two" id="paneRelations" role="tabpanel" aria-labelledby="tabRelations" hidden>
       <div class="panel rel-panel" aria-labelledby="relTitle">
         <div class="panel-head">
           <h2 class="panel-title" id="relTitle">RELATIONS</h2>
@@ -84,7 +109,18 @@
       </div>
       <div class="panel">
         <div class="panel-head">
-          <h2 class="panel-title" id="feedTitle">MONTHLY DISPATCH</h2>
+          <h2 class="panel-title">HEROES &amp; INFLUENCERS</h2>
+          <span class="panel-meta" id="heroMeta">—</span>
+        </div>
+        <div class="hero-roster" id="heroRoster"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================ LOG: monthly dispatch history -->
+    <section class="pane" id="paneLog" role="tabpanel" aria-labelledby="tabLog" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title" id="feedTitle">EVENT LOG</h2>
           <button class="btn btn-small btn-toggle" id="btnCipher" type="button" aria-pressed="false" title="Scramble dispatches until tapped or hovered">[ CIPHER: OFF ]</button>
         </div>
         <div class="results" id="results" aria-label="Last month's section results"></div>
@@ -93,8 +129,8 @@
       </div>
     </section>
 
-    <!-- ============================================================ telemetry -->
-    <section class="col col-intel" aria-label="Telemetry">
+    <!-- ============================================================ STATS: telemetry -->
+    <section class="pane pane-two" id="paneStats" role="tabpanel" aria-labelledby="tabStats" hidden>
       <div class="panel">
         <div class="panel-head">
           <h2 class="panel-title">CAMPAIGN TIMELINE</h2>
@@ -131,7 +167,7 @@
         </details>
       </div>
 
-      <div class="panel">
+      <div class="panel panel-wide">
         <div class="panel-head">
           <h2 class="panel-title">THEATER METRICS</h2>
           <span class="panel-meta" id="metricsMeta">—</span>
@@ -145,6 +181,18 @@
     <span id="footGame">game —</span>
     <span>zero-AI · runs in your browser · saved locally</span>
   </footer>
+
+  <!-- ============================================================ turn-start news -->
+  <div class="overlay news-overlay" id="newsOverlay" hidden>
+    <div class="dialog news" role="dialog" aria-modal="true" aria-labelledby="newsTitle">
+      <div class="news-head">
+        <span class="news-kicker" id="newsKicker">DISPATCH</span>
+        <h2 class="news-title" id="newsTitle">News</h2>
+      </div>
+      <div class="news-body" id="newsBody"></div>
+      <button class="btn btn-end" type="button" id="btnNewsClose">[ TO THE BOARD ]</button>
+    </div>
+  </div>
 
   <!-- ============================================================ new game dialog -->
   <div class="overlay" id="newOverlay" hidden>
@@ -179,11 +227,11 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <!-- Classic scripts, loaded in numeric order, sharing window.BC. Works on GitHub Pages and from file://. -->
-  <script src="./assets/js/01-templates.js?v=7"></script>
-  <script src="./assets/js/02-factions.js?v=7"></script>
-  <script src="./assets/js/03-engine.js?v=7"></script>
-  <script src="./assets/js/04-charts.js?v=7"></script>
-  <script src="./assets/js/05-cipher.js?v=7"></script>
-  <script src="./assets/js/06-app.js?v=7"></script>
+  <script src="./assets/js/01-templates.js?v=8"></script>
+  <script src="./assets/js/02-factions.js?v=8"></script>
+  <script src="./assets/js/03-engine.js?v=8"></script>
+  <script src="./assets/js/04-charts.js?v=8"></script>
+  <script src="./assets/js/05-cipher.js?v=8"></script>
+  <script src="./assets/js/06-app.js?v=8"></script>
 </body>
 </html>

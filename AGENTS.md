@@ -60,13 +60,14 @@ docs/                         GitHub Pages root (Settings → Pages → main, /d
   assets/css/style.css        mobile-first styles (360px → desktop)
   assets/js/01-templates.js   BC.templates: 175 templates, era lexicon, pickTemplate (12-month no-repeat), render
   assets/js/02-factions.js    BC.factions: historical data only (FACTIONS, AGENDAS, FORKS, RIVAL_OPS,
-                              IMPROVISED_OPS, ACTORS, PATRONS, REL_START, REL_ERA3, REL_EVENTS)
+                              IMPROVISED_OPS, ACTORS, PATRONS, REL_START, REL_ERA3, REL_EVENTS, HEROES, HERO_FATES)
   assets/js/03-engine.js      BC.engine: Rng (string-seeded sfc32), calendar, sections & odds, effects, dynamics,
                               status machine, SWANS (27), ANCHORS (19), command plan layer, radar, score,
                               resolveMonth, advisorAllocation, storage adapters, Game (the whole game service + saves)
   assets/js/04-charts.js      BC.charts: SVG line chart (+ dice-intervention strip), 11-axis radar, faction flags, esc()
   assets/js/05-cipher.js      BC.cipher: optional feed scrambling (default OFF)
-  assets/js/06-app.js         UI controller (tray, sections, COMMAND PLAN, END TURN, fast-sim, feed, dialog, charts)
+  assets/js/06-app.js         UI controller: tabs (BOARD/BACKLOG/FACTIONS/LOG/STATS), map, tray + hero D20s, sections,
+                              turn-start news popup, backlog, relations, heroes, event log, charts, new-game dialog
 scripts/verify_boardgame_sim.py   verifier (static checks + runs the harness; ends with os._exit(0))
 scripts/engine_harness.js         loads the docs/ engine under Node and prints JSON measurements
 data/                         local leftovers only (git-ignored)
@@ -167,6 +168,45 @@ data/                         local leftovers only (git-ignored)
   * An enemy at ≥ 20 is won over (the mirror effect). It goes back at ≤ −10.
   * Any switch makes `offPath` true, so the rival adapts.
 * Relation narration joins the month's INTEL dispatch.
+
+## Heroes & influencers
+
+* Data: `HEROES` in `02-factions.js`. Each entry has:
+  * `for`: faction keys, or `'any'`;
+  * `active`: a `[from, to]` window;
+  * `spec`: the specialty section;
+  * `type`: field, covert, political or civil, which picks the fates in `HERO_FATES`;
+  * `gender`, `origin` and `nation`.
+* Historical figures are all deceased. Era III entries are unnamed archetypes, so no living person can be "killed".
+  Keep it that way.
+* State: `state.heroes = {roster: {key: {status: active|lost|retired, joined, left, fate}}, dice: [...]}`. At most
+  `HERO_CAP` (3) are active.
+  * `heroRosterMonth` retires heroes whose window closed and admits new ones at the end of each month (and at
+    turn −1 for NEW GAME).
+  * `rollHeroDice` gives each active hero a D20 (`T{turn}-H-{key}`) through `rngFor(seed, turn, 'hero:key')`.
+* Hero dice live outside the d6 pool. `assign`, `clear`, `setAllocation` and the advisor accept them.
+* **Odds:** `sectionOdds(base, values, heroBonusPct)` adds `heroBonus` = floor(v/2), +5 in the specialty, 0 on a
+  natural 1. A natural 20 forces success.
+* **Risk** (`heroRisk`): committed = 0.002 + 0.01 × intensity, +0.006 in MILITARY/COVERT, +0.15 on a natural 1,
+  ×0.6 for civil heroes; in reserve = 0.001. A fumble in the hero's section adds +0.03. A successful enemy op hits a
+  random hero 10% of the time.
+
+## Backlog & news (UI)
+
+* `view().backlog` (`backlogView`) is the to-do list the BACKLOG tab renders, sorted by `months`. Each item is
+  `{kind, title, due, months, what, fail, ...}`. Kinds: `enemy_op`, `objective`, `decision` (carries
+  `key`/`stance`/`goals` for the stance buttons), `relation`, `hero`, `era`. `effectText(eff)` turns an effect
+  bundle into readable text.
+* The turn-start news popup is UI-only (`06-app.js`). It renders `resolution.announcements` as cards and splits
+  each INTEL dispatch on ` ▸ `, so keep that separator and the `KICKER: text` prefixes in plan narration.
+* The map is `renderBoardMap(svg, data)` in `04-charts.js`.
+  * It is original and stylized: Vietnam is 8 bands between the `MAP_W` and `MAP_C` polylines, and band i is
+    held by the north when north_share ≥ (i + 0.5)/8 × 100 + 5.
+  * Map colors: north `#d95926`, south `#3987e5`.
+  * Do not copy any published game's art, card layout or marker names.
+* Optional visual check: a headless Edge screenshot (`msedge --headless=new --screenshot`) of `docs/index.html`
+  inside a 390 px iframe. This is neither Playwright nor a server. Headless windows cannot go below about 480 px,
+  hence the iframe.
 
 ## Saves
 
