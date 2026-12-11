@@ -83,6 +83,11 @@
     $('statusLine').innerHTML = `<b>${esc(st.label)}</b> · ${esc(st.structure_label)}${esc(line)}`
       + ` · You: ${esc(v.factions.player)} [${esc(fx.name)}${esc(origin)}] vs ${esc(v.factions.rival)}${fin}`;
     $('statusFlag').innerHTML = flagSvg(fx.flag, { cls: 'flag flag-hdr' });
+    const d = st.drift || 0;
+    $('driftFill').style.width = `${Math.min(100, d)}%`;
+    $('driftFill').className = d < st.drift_rails ? 'rails' : d < 40 ? 'drifting' : d < 70 ? 'off' : 'gone';
+    $('driftVal').textContent = `${fmt(d, 0)}% · ${st.drift_label}`;
+    document.querySelector('.drift-rails').style.left = `${st.drift_rails}%`;
     const saved = v.game.persistent ? 'saved in this browser' : 'not saved (storage blocked)';
     $('footGame').textContent = `game #${v.game.id} · seed ${v.game.seed} · ${fx.origin_name} · ${v.game.dice_count}d6 · ${saved}`;
     document.title = `${c.ym} · ${c.label} — BOARD_CMD`;
@@ -99,6 +104,7 @@
       player_bloc: v.status.player_bloc, us: v.status.us_intervention, power: v.status.power,
       rival_strength: v.metrics.rival_strength, maritime: v.metrics.maritime_security, sovereignty: v.status.sovereignty,
       flags: { north: 'drv', south: era === 'I' ? 'fra' : 'sov' }, threat, ym: v.clock.ym, status: v.status.label,
+      drift: v.status.drift,
     };
   }
   function renderMap() {
@@ -156,7 +162,8 @@
       const where = die && die.section ? `on ${secLabel(die.section)} (+${h.bonus}%)` : 'in reserve';
       return `<div class="hero-chip bloc-${esc(bloc)}" title="${esc(h.bio)}">`
         + `<span class="token" aria-hidden="true">${esc(initials(h.name))}<i class="tok-g">${h.gender === 'f' ? '♀' : '♂'}</i>${h.origin === 'foreign' ? '<i class="tok-o">🌐</i>' : ''}</span>`
-        + `<span class="hero-txt"><b>${esc(h.name)}</b><span>${esc(h.role)}</span>`
+        + `<span class="hero-txt"><b>${esc(h.name)} <i class="kind kind-${esc(h.kind)}">${h.kind === 'rising' ? 'RISING FIGURE' : 'HISTORICAL'}</i></b>`
+        + `<span>${esc(h.role)}${h.origin === 'foreign' ? ` · from ${esc(h.nation)}` : ''}</span>`
         + `<span class="hero-use">${heroUse(h)}</span>`
         + `<span class="hero-st">d20 ${die ? die.value : '—'} · ${esc(where)} · risk ${fmt(h.risk)}%/mo</span></span></div>`;
     }).join('');
@@ -347,7 +354,8 @@
     $('heroMeta').textContent = `${hv.active.length} / ${hv.cap} serving · ${hv.gone.filter((h) => h.status === 'lost').length} lost`;
     const card = (h) => `<div class="hero-card st-${esc(h.status)}">`
       + `<span class="token big" aria-hidden="true">${esc(initials(h.name))}<i class="tok-g">${h.gender === 'f' ? '♀' : '♂'}</i>${h.origin === 'foreign' ? '<i class="tok-o">🌐</i>' : ''}</span>`
-      + `<div class="hero-body"><b>${esc(h.name)}</b><span class="hero-role">${esc(h.role)}${h.origin === 'foreign' ? ` · from ${esc(h.nation)}` : ''}</span>`
+      + `<div class="hero-body"><b>${esc(h.name)} <i class="kind kind-${esc(h.kind)}">${h.kind === 'rising' ? 'RISING FIGURE' : 'HISTORICAL'}</i></b>`
+      + `<span class="hero-role">${esc(h.role)}${h.origin === 'foreign' ? ` · from ${esc(h.nation)}` : ''}</span>`
       + `<span class="hero-meta">Best section ${esc(h.spec)} · ${h.status === 'active' ? `serving since ${esc(h.joined)}, until ${esc(h.until)} · risk ${fmt(h.risk)}%/mo` : h.status === 'lost' ? `LOST ${esc(h.left)}: ${esc(h.fate)}` : `left ${esc(h.left)}`}</span>`
       + `<span class="hero-bio">${esc(h.bio)}</span></div></div>`;
     $('heroRoster').innerHTML = (hv.active.length ? `<h3 class="plan-head">SERVING</h3>${hv.active.map(card).join('')}` : '<p class="hint">No heroes serving right now.</p>')
@@ -357,7 +365,9 @@
       + '<li>It adds <b>+1% per 2 points</b> to that section, plus <b>+5%</b> in the hero\'s best section (MILITARY, LOGISTICS, DIPLOMACY, COVERT or ECONOMY).</li>'
       + '<li>A <b>20</b> means the section cannot fail. A <b>1</b> gives nothing and exposes the hero.</li>'
       + '<li>Committed heroes can be killed, captured or fall from grace (about 1.5% a month in wartime MILITARY/COVERT, far more on a 1). Heroes left in reserve are almost safe.</li>'
-      + '<li>Up to 3 serve at once; they arrive and leave on their historical dates.</li></ul></div>';
+      + '<li>Up to 3 serve at once. <b>Who serves is dynamic.</b> Historical figures appear around their real dates only while your war stays close to history; '
+      + 'the further it drifts (see HISTORY DRIFT at the top), the rarer they get. Otherwise new people rise: a random name, sex, role, specialty and career, '
+      + 'local or foreign. A brilliant (critical) success or a faction you win over can bring someone forward.</li></ul></div>';
   }
 
   // ---------------------------------------------------------------------------------------------- log
@@ -524,7 +534,7 @@
     openNews({
       kicker: `${res.ym} RESOLVED · ${S.view.clock.ym} BEGINS`,
       title: `News for ${S.view.clock.ym}`,
-      intro: `${extraIntro}${wins}/5 sections succeeded · control ${fmt(res.control_before)}% → ${fmt(res.control_after)}%.`,
+      intro: `${extraIntro}${wins}/5 sections succeeded · control ${fmt(res.control_before)}% → ${fmt(res.control_after)}% · history drift ${fmt(S.view.status.drift, 0)}% (${S.view.status.drift_label}).`,
       cards, res,
     });
   }

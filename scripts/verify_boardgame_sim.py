@@ -263,7 +263,8 @@ def verify_flow(h: dict) -> None:
     w = rl["won"]
     check(w["side"] == "player" and w["text"] and w["offPath"], "an enemy faction above +20 is won over (and history is off-path)",
           json.dumps(w))
-    check(rl["neglect"]["maxGap"] < 5, "with zero dice, relations follow history", json.dumps(rl["neglect"]))
+    check(rl["neglect"]["maxGap"] < 15, "with zero dice, relations follow history (give or take random incidents)",
+          json.dumps(rl["neglect"]))
     e3 = rl["era3"]
     check(e3["era"] == "III" and e3["kinds"] == ["patron"], "in Era III only the foreign patrons remain", json.dumps(e3))
     check(rl["guards"], "envoy API rejects unknown targets and your own faction; AUTO restores")
@@ -279,13 +280,24 @@ def verify_flow(h: dict) -> None:
     check(hz["sure"]["success"] and hz["sure"]["sure"] and hz["sure"]["heroes"], "a natural 20 cannot fail", json.dumps(hz["sure"]))
     check(hz["unknownRejected"], "unknown hero dice are rejected")
     c = hz["campaigns"]
-    check(c["lost"] > 0 and c["retired"] > 0 and c["archetypes"] > 0 and c["maxActive"] <= 3 and c["fates"] >= 3
+    check(c["lost"] > 0 and c["retired"] > 0 and c["generated"] > 0 and c["historical"] > 0 and c["maxActive"] <= 3
+          and c["fates"] >= 3 and c["cultures"] >= 3 and c["roles"] >= 10
           and c["women"] > 0 and c["foreign"] > 0,
-          "heroes can be lost (killed, captured, fall from grace) or retire; at most 3 serve; women and foreigners serve",
+          "historical and generated heroes serve (many cultures and roles), at most 3; they can be lost or retire",
           json.dumps(c))
     r = hz["roster"]
-    check(not r["bad"] and r["women"] >= 6 and r["foreign"] >= 8, "hero roster data is well-formed (male/female, local/foreign)",
+    check(not r["bad"] and r["women"] >= 4 and r["foreign"] >= 8, "hero roster data is well-formed (male/female, local/foreign)",
           f"{r['count']} heroes, {r['women']} women, {r['foreign']} foreign; bad={r['bad']}")
+    dy = hz["dynamic"]
+    check(dy["railsDrift"] < 15 and dy["offDrift"] > 30, "history drift stays low on the rails and rises when the world leaves history",
+          f"rails {dy['railsDrift']}, off-road {dy['offDrift']} ({dy['label']})")
+    check(dy["chances"][0] == 1 and dy["chances"][1] <= 0.25, "scripted history fades as drift grows", json.dumps(dy["chances"]))
+    check(dy["rosterDiffers"] and min(dy["startHeroes"]) >= 1, "every campaign opens with heroes, and rosters differ by seed",
+          json.dumps(dy["startHeroes"]))
+    check(dy["generated"] >= 10 and dy["genders"] == ["f", "m"] and dy["vietNames"],
+          "generated heroes have random names (culture-correct), sexes and roles", f"{dy['generated']} generated")
+    check(dy["orders"] > 0 and dy["incidents"] > 0, "generated orders and random diplomatic incidents occur",
+          f"orders {dy['orders']}, incidents {dy['incidents']}, improvised ops {dy['improvised']}")
     bl = hz["backlog"]
     check(bl["lea"] is not None and bl["lea"]["months"] == 2 and bl["lea"]["section"] == "MILITARY" and bl["sorted"],
           "the backlog lists pending items soonest first (Operation Lea, 2 months out, counter MILITARY)", json.dumps(bl))

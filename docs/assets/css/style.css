@@ -113,6 +113,18 @@ img, svg { max-width: 100%; }
   overflow-wrap: anywhere;
 }
 .status-line b { color: var(--accent); font-weight: 600; }
+.drift { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; margin-top: 6px; font: 700 10.5px var(--mono); color: var(--muted); letter-spacing: .06em; }
+.drift-bar { position: relative; height: 8px; border-radius: 4px; background: #0b0906; box-shadow: inset 0 1px 2px rgba(0, 0, 0, .8); overflow: hidden; }
+.drift-bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 4px; transition: width .4s ease; }
+.drift-bar i.rails { background: var(--good); }
+.drift-bar i.drifting { background: var(--swan); }
+.drift-bar i.off { background: #e0812f; }
+.drift-bar i.gone { background: var(--bad); }
+.drift-rails { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff6; }
+.drift-val { color: var(--text-2); font-weight: 600; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+.kind { font: 700 9px/1.4 var(--mono); font-style: normal; padding: 0 5px; border-radius: 3px; vertical-align: 2px; letter-spacing: .05em; }
+.kind-historical { background: #5c4519; color: #ffe1a6; }
+.kind-rising { background: #1f5a3c; color: #c9f5dc; }
 .status-row { display: flex; align-items: flex-start; gap: 8px; }
 .status-row .status-line { flex: 1 1 auto; min-width: 0; }
 .status-flag { flex: none; margin-top: 6px; line-height: 0; }

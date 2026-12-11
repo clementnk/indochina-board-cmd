@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-title" content="BOARD_CMD">
   <link rel="manifest" href="./manifest.json">
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png">
-  <link rel="stylesheet" href="./assets/css/style.css?v=9">
+  <link rel="stylesheet" href="./assets/css/style.css?v=10">
 </head>
 <body>
   <a class="skip" href="#tray">Skip to dice tray</a>
@@ -37,6 +37,11 @@
       <div class="stat"><dt>ECONOMY</dt><dd id="stEconomy">—</dd></div>
       <div class="stat"><dt>SCORE</dt><dd id="stScore">—</dd></div>
     </dl>
+    <div class="drift" id="drift" title="History drift: how far this campaign has left real history">
+      <span class="drift-label">HISTORY DRIFT</span>
+      <span class="drift-bar" aria-hidden="true"><i id="driftFill"></i><b class="drift-rails"></b></span>
+      <span class="drift-val" id="driftVal">0%</span>
+    </div>
     <p class="status-line" id="statusLine">Loading the board…</p>
   </header>
 
@@ -206,10 +211,10 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <!-- Classic scripts, loaded in numeric order, sharing window.BC. Works on GitHub Pages and from file://. -->
-  <script src="./assets/js/01-templates.js?v=9"></script>
-  <script src="./assets/js/02-factions.js?v=9"></script>
-  <script src="./assets/js/03-engine.js?v=9"></script>
-  <script src="./assets/js/04-charts.js?v=9"></script>
-  <script src="./assets/js/05-app.js?v=9"></script>
+  <script src="./assets/js/01-templates.js?v=10"></script>
+  <script src="./assets/js/02-factions.js?v=10"></script>
+  <script src="./assets/js/03-engine.js?v=10"></script>
+  <script src="./assets/js/04-charts.js?v=10"></script>
+  <script src="./assets/js/05-app.js?v=10"></script>
 </body>
 </html>

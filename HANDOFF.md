@@ -4,9 +4,34 @@
 **Status:** live at https://clementnk.github.io/indochina-board-cmd/
 * The game is now a static site in `docs/`, publishable on GitHub Pages the same way as ATC-WG-021226.
 * The Python/FastAPI server, `.venv`, launchers, requirements and old runtime data were deleted.
-* `scripts/verify_boardgame_sim.py` passes 189/189 checks.
+* `scripts/verify_boardgame_sim.py` passes 194/194 checks.
 
-## 0. Latest: hex map, 3D UI, trims and optimization (2026-12-11)
+## 0. Latest: dynamic history and dynamic heroes (2026-12-11)
+
+* **History drift** (`state.drift`, 0–100, shown under the header and on the map cartouche) measures how far the
+  campaign has left real history. Under 15 history plays as written (dates shift ±1–3 months per game). Above it,
+  scripted agendas, rival ops, relation events, non-core anchors and historical heroes fade, and generated ones
+  replace them: orders aimed at weak spots, named improvised ops, diplomatic incidents, rising heroes.
+* **Heroes are dynamic.**
+  * Historical figures appear only while history holds, near shifted dates.
+  * Generated people have culture-correct random names (11 cultures), a random sex, era- and side-specific roles,
+    a specialty, a career length and a bio. Critical successes and won-over factions can bring them forward.
+  * The Era III archetype entries were removed: Era III is all generated.
+* **Measured** (two State of Vietnam advisor campaigns): 61 generated heroes, 124 generated orders, 193 incidents,
+  145 improvised ops.
+  * Across the 8 hero-check campaigns: 283 heroes joined (254 generated, 29 historical), 110 were lost, 149
+    retired, with 12 different fates.
+  * Drift stays at about 2 on the rails and passed 60 when the war was forced off history.
+* **Verifier: 194/194.**
+  * New checks: drift on and off the rails, history fading with drift, rosters differing by seed, generated names,
+    sexes and roles, generated orders and incidents.
+  * The templated-share check now excludes INTEL narration.
+  * The relations-follow-history tolerance is now 15, because of incidents.
+* The in-browser functional script passed with no JS errors.
+* "Double other things" was read as "double-check the other systems"; every fixed-date system now drifts. Ask if
+  "double the amount of content" was meant.
+
+## 0a. Hex map, 3D UI, trims and optimization (2026-12-11)
 
 * **Hex theater map built from real geography** (`scripts/build_map.py` → `MAP_HEX` in `04-charts.js`):
   * 811 hexes for Vietnam, 562 for Laos and 427 for Cambodia, assigned by sampling the Natural Earth 10 m outlines.
@@ -148,7 +173,7 @@ the Start Menu shortcuts are gone too. The leftover `data/` folder in this repo 
 
 ## 2. Verified state (what was actually run)
 
-Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 189/189 checks passed** (about 25 s).
+Command: `cmd /c python scripts\verify_boardgame_sim.py <nul` → **RESULT: 194/194 checks passed** (about 30 s).
 It uses Python 3.15 (stdlib only) and Node 26. Nothing else was run: no browser, no Playwright and no server.
 
 * **Lean repo:** the repo holds only `docs/`, the two scripts, the docs files and `.gitignore`. There are no

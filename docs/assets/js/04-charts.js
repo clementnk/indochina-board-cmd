@@ -376,7 +376,8 @@
       + `<text x="26" y="${cy + 34}" class="mp-cart-big">${esc(b.ym)}</text>`
       + `<text x="26" y="${cy + 56}" class="mp-cart">${esc(b.status)}</text>`
       + `<rect x="26" y="${cy + 68}" width="222" height="12" rx="2" fill="${SOUTH_COLOR}"/><rect x="26" y="${cy + 68}" width="${(222 * b.north_share / 100).toFixed(1)}" height="12" rx="2" fill="${NORTH_COLOR}"/>`
-      + `<text x="26" y="${cy + 100}" class="mp-cart">${unifiedSide ? `SOVEREIGNTY ${Math.round(b.sovereignty)}%` : `NORTH ${Math.round(b.north_share)}% · SOUTH ${Math.round(100 - b.north_share)}%`}</text>`;
+      + `<text x="26" y="${cy + 100}" class="mp-cart">${unifiedSide ? `SOVEREIGNTY ${Math.round(b.sovereignty)}%` : `NORTH ${Math.round(b.north_share)}% · SOUTH ${Math.round(100 - b.north_share)}%`}`
+      + `${b.drift !== undefined ? ` · DRIFT ${Math.round(b.drift)}%` : ''}</text>`;
     const dyn = svg.querySelector ? svg.querySelector('.hex-dyn') : null;
     if (dyn) dyn.innerHTML = g;
     else svg.innerHTML += `<g class="hex-dyn">${g}</g>`;

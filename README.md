@@ -53,12 +53,35 @@ The game is laid out like a tabletop board, with five tabs (a bottom bar on phon
 dispatches as event cards (enemy operations, orders, decision points, heroes, relations, history, black swans). It
 also lists anything due in the new month. Read it, then tap **TO THE BOARD**.
 
+## History drift: a world that keeps changing
+
+The **HISTORY DRIFT** bar at the top measures how far your campaign has left real history, from 0% to 100%.
+
+* **Under about 15%** ("on the rails of history"), history plays out much as it did. Dates still shift by a month or
+  two in every game.
+* **As it rises** (drifting, off the historical path, a different world), scripted history fades:
+  * historical orders, enemy operations, diplomatic events, historical events and historical figures happen less
+    often;
+  * generated ones take their place: new orders aimed at your weak spots, improvised enemy operations with their own
+    names, random diplomatic incidents, and new people rising to serve you.
+* **What raises it:** going off-road at decision points, factions switching sides, losing historical figures, a
+  front far from where it really was, a different post-war world, and, after 1976, relations far from history.
+* The same seed and the same moves still replay the same game.
+
 ## Heroes & influencers
 
-Historical figures join you on their real dates, up to three at a time. They can be men or women, and local or
-foreign: for example Vo Nguyen Giap, Nguyen Thi Dinh, Wilfred Burchett, Jean de Lattre de Tassigny, Genevieve de
-Galard, Edward Lansdale, Ngo Quang Truong or Souvanna Phouma. After 1976 they are unnamed archetypes, such as the
-reform economist, the port tycoon or the returnee tech founder.
+Up to three heroes serve you at once, and who they are is dynamic.
+
+* **Historical figures** appear around their real dates (shifted a little per game), but only while your war stays
+  close to history. Examples: Vo Nguyen Giap, Nguyen Thi Dinh, Wilfred Burchett, Jean de Lattre de Tassigny,
+  Genevieve de Galard, Edward Lansdale, Ngo Quang Truong, Souvanna Phouma. The higher the drift, the rarer they get.
+* **Rising figures** are generated people:
+  * a random name in the right culture (Vietnamese, Lao, Chinese, Soviet, East German, Cuban, French, American,
+    Australian, Korean, Japanese), a random sex, and a role that fits the era and side (sapper captain, trail
+    engineer, codebreaker, radio broadcaster, field doctor, war correspondent, port director, reform economist…);
+  * a random best section, a career length and a short bio;
+  * a brilliant (critical) success can bring someone forward, and so can a faction you win over, whose people join
+    you.
 
 * Each month each hero rolls a **gold D20**. Its die can be committed to **any of the five sections**, like a
   normal die. It adds **+1% per 2 points** there, and **+5% more** in the hero's best section. Each hero card

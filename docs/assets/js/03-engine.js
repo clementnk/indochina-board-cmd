@@ -177,7 +177,8 @@
   // ============================================================================================ playable factions
   // Faction data, agendas, decision points and the rival playbook live in 02-factions.js (BC.factions).
   const { FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, IMPROVISED_OPS, ACTORS, PATRONS, REL_START, REL_ERA3,
-    REL_EVENTS, HEROES, HERO_FATES } = BC.factions;
+    REL_EVENTS, HEROES, HERO_FATES, DRIFT_RAILS, HIST_SHARE, CORE_ANCHORS, NAMES, CULTURES, ROLES, SPEC_PHRASE, HERO_EXITS,
+    ORDER_TEMPLATES, ORDER_PLACES, OP_NAMES, REL_INCIDENTS } = BC.factions;
   const factionKey = (s) => (s.faction && FACTIONS[s.faction] ? s.faction : DEFAULT_FACTION[s.side] || 'viet_minh');
   const factionOf = (s) => FACTIONS[factionKey(s)];
   /** Flag of the force the player commands now: the faction's flag, or the governing state's flag in Era III. */
@@ -343,6 +344,8 @@
       plan: newPlan(),
       rel: null,
       heroes: { roster: {}, dice: [] },
+      drift: 0,
+      dyn: null,
       swan_last: {},
       swans_fired: [],
       anchors_fired: [],
@@ -1126,19 +1129,28 @@
     : typeof ev.to === 'string' ? ev.to === `bloc:${playerBloc(s)}` : ev.to.includes(factionKey(s)));
 
   /** One month of relations, run right after the sections resolve. Returns narration for the INTEL dispatch. */
-  function relMonth(s, year, month, alloc, results) {
+  function relMonth(s, year, month, alloc, results, rng) {
     const rel = ensureRel(s, year, month);
     const out = [];
     const nameOf = (k) => actorInfo(k).name;
     const bump = (e, d) => { e.score = clamp(e.score + d, -100, 100); };
     // 1) history
-    for (const ev of REL_EVENTS) {
-      if (ev.ym[0] !== year || ev.ym[1] !== month) continue;
+    REL_EVENTS.forEach((ev, i) => {
+      if (ev.ym[0] !== year || ev.ym[1] !== month) return;
       const e = rel.actors[ev.actor];
-      if (!e || !e.active || !relEventApplies(s, ev)) continue;
+      if (!e || !e.active || !relEventApplies(s, ev) || !histRoll(s, `rel:${i}`, 0.6)) return;
       e.hist = clamp(e.hist + ev.delta, -100, 100);
       bump(e, ev.delta);
       out.push(`RELATIONS: ${ev.text} (${nameOf(ev.actor)} ${ev.delta > 0 ? '+' : ''}${ev.delta})`);
+    });
+    // unscripted incidents, more frequent as history drifts
+    const live = relActive(s);
+    if (live.length && rng.random() < 0.03 + 0.08 * driftOf(s) / 100) {
+      const [k, e] = pick(live, rng);
+      const [text, lo, hi] = pick(REL_INCIDENTS, rng);
+      const d = rng.randint(lo, hi);
+      bump(e, d);
+      out.push(`RELATIONS: ${text.replace('{Actor}', cap(nameOf(k))).replace('{actor}', nameOf(k))} (${nameOf(k)} ${d > 0 ? '+' : ''}${d})`);
     }
     // 2) envoys (DIPLOMACY dice) and payments (ECONOMY dice)
     const res = (sec) => results.find((x) => x.section === sec);
@@ -1156,7 +1168,7 @@
     }
     // 3) drift back toward history, side switches, raids, talks
     for (const [k, e] of relActive(s)) {
-      e.score = clamp(e.score + (e.hist - e.score) * REL_DRIFT, -100, 100);
+      e.score = clamp(e.score + (e.hist - e.score) * REL_DRIFT * (1 - 0.6 * driftOf(s) / 100), -100, 100);
       const a = actorInfo(k);
       if (!a.minor) continue;
       const nat = naturalSide(s, k);
@@ -1173,6 +1185,7 @@
         applyEffects(s, { rival: { strength: -12 * a.weight }, control: 5 * a.weight });
         s.history_marks.push({ turn: s.turn, label: `${cap(a.name)} won over`, kind: 'black_swan' });
         out.push(`WON OVER: ${cap(a.name)} changes sides and joins you.`);
+        ensureDyn(s).trig.won = k;
       } else if (nat === 'rival' && e.side === 'player' && e.score <= -10) {
         e.side = 'rival';
         out.push(`RELATIONS: ${cap(a.name)} goes back to the enemy.`);
@@ -1226,26 +1239,87 @@
       dev: r(relDev(s), 2) };
   }
 
+  // ============================================================================================ history drift
+  // A 0-100 measure of how far this campaign has left real history. Under DRIFT_RAILS history plays as written;
+  // above it, scripted items (agendas, rival ops, relation events, anchors, historical heroes) happen less often and
+  // generated ones (orders, improvised ops, incidents, rising heroes) take their place.
+  function ensureDyn(s) {
+    if (!s.dyn) s.dyn = { jit: {}, roll: {}, trig: { crit: null, won: null }, histLost: 0, genCount: 0 };
+    if (s.drift === undefined) s.drift = 0;
+    return s.dyn;
+  }
+  const driftOf = (s) => s.drift || 0;
+  /** Chance that a scripted historical item still happens at the current drift (1 on the rails). */
+  function histChance(s, k = 0.8) {
+    const d = driftOf(s);
+    return d < DRIFT_RAILS ? 1 : Math.max(0.1, 1 - (k * (d - DRIFT_RAILS)) / (100 - DRIFT_RAILS));
+  }
+  /** Per-game date shift for a scripted item, fixed the first time it is asked for. */
+  function jitter(s, key, lo, hi) {
+    const dyn = ensureDyn(s);
+    if (dyn.jit[key] === undefined) dyn.jit[key] = rngFor(s.seed, 0, `jit:${key}`).randint(lo, hi);
+    return dyn.jit[key];
+  }
+  /** Whether a scripted item happens, decided once (when it first comes due) from the drift at that moment. */
+  function histRoll(s, key, k) {
+    const dyn = ensureDyn(s);
+    if (dyn.roll[key] === undefined) dyn.roll[key] = rngFor(s.seed, s.turn, `hist:${key}`).random() < histChance(s, k);
+    return dyn.roll[key];
+  }
+  function histShare(year) {
+    let v = HIST_SHARE[0][1];
+    for (const [y, sh] of HIST_SHARE) if (year >= y) v = sh;
+    return v;
+  }
+  /** End of month: move the drift meter toward what the world looks like now versus real history. */
+  function updateDrift(s, year, month) {
+    const dyn = ensureDyn(s);
+    const p = ensurePlan(s);
+    const histStructure = ymGte(year, month, 1975, 4) ? 'unified_north' : ymGte(year, month, 1954, 7) ? 'partition' : 'colonial';
+    let target = 0;
+    if (s.structure !== histStructure && !(histStructure === 'colonial' && s.era === 'I' && s.structure === 'partition')) target += 35;
+    if (s.structure === 'partition' && s.line && s.line !== 17) target += 15;
+    target += 12 * Object.values(p.forks).filter((v) => v === 'off').length;
+    target += 8 * relActive(s).filter(([k, e]) => actorInfo(k).minor && e.side !== naturalSide(s, k)).length;
+    target += 3 * dyn.histLost;
+    if (s.era !== 'III') target += Math.max(0, Math.abs(s.north_share - histShare(year)) - 8) * 0.8;
+    else target += Math.min(30, relActive(s).reduce((acc, [k, e]) => acc + actorInfo(k).weight * Math.abs(e.score - e.hist), 0) / 4);
+    s.drift = r(clamp(driftOf(s) * 0.92 + clamp(target) * 0.08), 2);
+  }
+  function driftLabel(d) {
+    return d < DRIFT_RAILS ? 'on the rails of history' : d < 40 ? 'drifting from history' : d < 70 ? 'off the historical path' : 'a different world';
+  }
+
   // ============================================================================================ heroes & influencers
-  // Up to HERO_CAP heroes serve the player at once. Each month each rolls a D20 (state.heroes.dice) that can be
-  // committed to a section: +1% per 2 points, +5% in the hero's specialty; 20 = the section cannot fail;
-  // 1 = no bonus and the hero is exposed. Committed heroes risk being lost; enemy operations that succeed can hit one.
+  // Up to HERO_CAP heroes serve at once. Each month each rolls a D20 (state.heroes.dice) that can be committed to any
+  // section: +1% per 2 points, +5% in the hero's best section; 20 = the section cannot fail; 1 = no bonus and the hero
+  // is exposed. Who serves is dynamic: historical figures (HEROES) arrive around their real dates only while history
+  // holds (their chance falls with the drift); otherwise generated people rise: a random name from the right culture,
+  // a random sex, an era-appropriate role and specialty, a career length, and a bio. Critical successes and factions
+  // won over can bring new people forward. Committed heroes can be lost; all of them eventually leave.
   const HERO_CAP = 3;
   const HERO_BY_KEY = Object.fromEntries(HEROES.map((h) => [h.key, h]));
   function ensureHeroes(s) {
     if (!s.heroes) s.heroes = { roster: {}, dice: [] };
     return s.heroes;
   }
+  /** A hero's data: historical (HEROES) or generated (stored with the roster entry). */
+  function heroInfo(s, k) {
+    const st = ensureHeroes(s).roster[k];
+    return (st && st.gen) || HERO_BY_KEY[k] || null;
+  }
   const heroActiveKeys = (s) => Object.entries(ensureHeroes(s).roster).filter(([, h]) => h.status === 'active').map(([k]) => k);
   const heroFor = (s, h) => h.for === 'any' || h.for.includes(factionKey(s));
-  function heroWindow(h, year, month) {
-    const [from, to] = h.active;
-    return ymGte(year, month, from[0], from[1]) && !ymGte(year, month, to[0], to[1] + 1);
+  /** Historical window shifted per game: arrives up to 6 months early or a year late, leaves +/- 18 months. */
+  function heroWindow(s, h) {
+    const from = turnOf(h.active[0][0], h.active[0][1]) + jitter(s, `hs:${h.key}`, -6, 12);
+    const to = turnOf(h.active[1][0], h.active[1][1]) + jitter(s, `he:${h.key}`, -18, 18);
+    return [from, Math.max(from + 6, to)];
   }
   /** Odds bonus a hero die gives a section (0 for a natural 1). */
-  function heroBonus(heroKey, value, section) {
+  function heroBonus(s, heroKey, value, section) {
     if (!value || value <= 1) return 0;
-    const h = HERO_BY_KEY[heroKey];
+    const h = heroInfo(s, heroKey);
     return Math.floor(value / 2) + (h && h.spec === section ? 5 : 0);
   }
   /** Monthly loss chance for a hero: higher when committed, in war, in MILITARY/COVERT and on a natural 1. */
@@ -1254,7 +1328,7 @@
     let p = 0.002 + 0.01 * s.intensity;
     if (die.section === 'MILITARY' || die.section === 'COVERT') p += 0.006;
     if (die.value === 1) p += 0.15;
-    const h = HERO_BY_KEY[heroKey];
+    const h = heroInfo(s, heroKey);
     if (h && h.type === 'civil') p *= 0.6;
     return Math.min(0.6, p);
   }
@@ -1265,12 +1339,13 @@
     return hs.dice;
   }
   function loseHero(s, k, rng, why) {
-    const h = HERO_BY_KEY[k];
+    const h = heroInfo(s, k);
     const st = ensureHeroes(s).roster[k];
     const fate = why || pick(HERO_FATES[h.type] || HERO_FATES.civil, rng);
     st.status = 'lost';
     st.fate = fate;
     st.left = s.turn;
+    if (!st.gen) ensureDyn(s).histLost += 1;
     s.history_marks.push({ turn: s.turn, label: `${h.name} lost`, kind: 'black_swan' });
     return `HERO LOST: ${h.name} (${h.role}) ${fate}.`;
   }
@@ -1291,43 +1366,125 @@
     }
     return out;
   }
-  /** End of month t: heroes whose time has ended leave; new ones join for the month ahead. Returns narration. */
-  function heroRosterMonth(s, t) {
+  function makeName(culture, gender, rng) {
+    const N = NAMES[culture] || NAMES.viet;
+    const given = pick(N.given[gender], rng);
+    let fam = pick(N.family, rng);
+    if (N.femaleSuffix && gender === 'f') fam += N.femaleSuffix;
+    if (N.mid) return `${fam} ${pick(N.mid[gender], rng)} ${given}`;
+    return N.order === 'family-first' ? `${fam} ${given}` : `${given} ${fam}`;
+  }
+  /** A new, generated hero for the player's side. `hint` = { crit: section, won: actor key }. */
+  function generateHero(s, next, rng, hint = {}) {
+    const dyn = ensureDyn(s);
+    const era = s.era === 'III' ? 'III' : 'war';
+    const localCulture = CULTURES.local[factionKey(s)] || 'viet';
+    let culture = localCulture;
+    if (hint.won && CULTURES.actor[hint.won]) culture = CULTURES.actor[hint.won];
+    else if (rng.random() < (s.era === 'III' ? 0.25 : 0.3)) culture = pick(CULTURES.foreign[`${playerBloc(s)}:${s.era}`] || ['french'], rng);
+    const foreign = culture !== localCulture && !(culture === 'viet' && localCulture === 'viet');
+    const gender = rng.random() < 0.42 ? 'f' : 'm';
+    const spec = hint.crit || (rng.random() < 0.5 ? weakestSection(s) : pick(SECTIONS, rng));
+    const [role, type] = pick(ROLES[era][spec][foreign ? 'foreign' : 'local'], rng);
+    const N = NAMES[culture] || NAMES.viet;
+    const name = makeName(culture, gender, rng);
+    const art = /^[AEIOU]/.test(N.adj) ? 'An' : 'A';
+    const why = hint.won ? `, who came over when ${actorInfo(hint.won).name} changed sides`
+      : hint.crit ? `, noticed after a brilliant ${spec.toLowerCase()} success` : '';
+    const bio = `${art} ${N.adj} ${role.toLowerCase()} known for ${SPEC_PHRASE[era][spec]}${why}.`;
+    const key = `g${next}-${dyn.genCount++}`;
+    const gen = { key, name, role, gender, origin: foreign ? 'foreign' : 'local', nation: foreign ? (N.nation || 'abroad') : null,
+      spec, type, bio, generated: true };
+    ensureHeroes(s).roster[key] = { status: 'active', joined: next, until: Math.min(LAST_TURN, next + rng.randint(30, 180)), gen };
+    return key;
+  }
+  function joinText(h) {
+    const who = h.origin === 'foreign' ? ` from ${h.nation}` : '';
+    return `HERO JOINS: ${h.name}${who}, ${h.role}${h.generated ? ' (a rising figure)' : ''}. Best section: ${h.spec}. ${h.bio}`;
+  }
+  /** End of month t (t = -1 for NEW GAME): heroes whose time is up leave; new ones may join. Returns narration. */
+  function heroRosterMonth(s, t, rng) {
     const hs = ensureHeroes(s);
+    const dyn = ensureDyn(s);
     const out = [];
     const next = t + 1;
     if (next > LAST_TURN) return out;
-    const [ny, nm] = turnToYm(next);
     for (const k of heroActiveKeys(s)) {
-      const h = HERO_BY_KEY[k];
-      if (!heroWindow(h, ny, nm)) {
-        hs.roster[k].status = 'retired';
-        hs.roster[k].left = next;
-        out.push(`HERO LEAVES: ${h.name} (${h.role}) leaves the stage as history moves on.`);
+      const st = hs.roster[k];
+      const h = heroInfo(s, k);
+      if (st.until === undefined) st.until = h.generated ? next + 60 : heroWindow(s, h)[1];
+      if (next > st.until) {
+        st.status = 'retired';
+        st.left = next;
+        const exit = h.generated ? pick(HERO_EXITS[h.type] || HERO_EXITS.civil, rng) : 'leaves the stage as history moves on';
+        out.push(`HERO LEAVES: ${h.name} (${h.role}) ${exit}.`);
       }
     }
-    for (const h of HEROES) {
-      if (heroActiveKeys(s).length >= HERO_CAP) break;
-      if (hs.roster[h.key] || !heroFor(s, h) || !heroWindow(h, ny, nm)) continue;
-      hs.roster[h.key] = { status: 'active', joined: next };
-      const who = h.origin === 'foreign' ? ` from ${h.nation}` : '';
-      out.push(`HERO JOINS: ${h.name}${who}, ${h.role}. Specialty: ${h.spec}. ${h.bio}`);
+    const attempts = t < 0 ? 2 : 1;
+    for (let a = 0; a < attempts && heroActiveKeys(s).length < HERO_CAP; a++) {
+      let joined = null;
+      const pool = HEROES.filter((h) => !hs.roster[h.key] && heroFor(s, h)).filter((h) => {
+        const [from, to] = heroWindow(s, h);
+        return next >= from && next <= to;
+      });
+      // shuffle deterministically so the same figure is not always first
+      for (let i = pool.length - 1; i > 0; i--) { const j = rng.randrange(i + 1); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+      for (const h of pool) {
+        if (rng.random() < (t < 0 ? 0.6 : 0.3) * histChance(s, 0.9)) {
+          hs.roster[h.key] = { status: 'active', joined: next, until: heroWindow(s, h)[1] };
+          joined = h;
+          break;
+        }
+      }
+      if (!joined) {
+        const trig = dyn.trig;
+        const chance = t < 0 ? 0.5 : (s.era === 'III' ? 0.08 : 0.03) + 0.12 * driftOf(s) / 100
+          + (trig.crit ? 0.12 : 0) + (trig.won ? 0.35 : 0);
+        if (rng.random() < chance) joined = heroInfo(s, generateHero(s, next, rng, trig.won ? { won: trig.won } : trig.crit ? { crit: trig.crit } : {}));
+      }
+      if (joined) out.push(joinText(joined));
     }
+    if (t < 0 && !heroActiveKeys(s).length) out.push(joinText(heroInfo(s, generateHero(s, next, rng))));
+    dyn.trig = { crit: null, won: null };
     return out;
   }
   function heroView(s) {
     const hs = ensureHeroes(s);
     const row = (k, st) => {
-      const h = HERO_BY_KEY[k];
+      const h = heroInfo(s, k);
       const die = hs.dice.find((d) => d.hero === k) || null;
+      const until = st.until !== undefined ? st.until : (h.generated ? st.joined + 60 : heroWindow(s, h)[1]);
       return { key: k, name: h.name, role: h.role, gender: h.gender, origin: h.origin, nation: h.nation, spec: h.spec,
-        type: h.type, bio: h.bio, status: st.status, fate: st.fate || null, joined: ymStr(st.joined),
-        left: st.left !== undefined ? ymStr(st.left) : null, until: ymStr(turnOf(h.active[1][0], h.active[1][1])),
-        die, risk: st.status === 'active' ? r(heroRisk(s, k, die) * 100, 1) : null,
-        bonus: die && die.section ? heroBonus(k, die.value, die.section) : null };
+        type: h.type, bio: h.bio, kind: h.generated ? 'rising' : 'historical', status: st.status, fate: st.fate || null,
+        joined: ymStr(st.joined), left: st.left !== undefined ? ymStr(st.left) : null, until: ymStr(Math.min(LAST_TURN, until)),
+        until_turn: until, die, risk: st.status === 'active' ? r(heroRisk(s, k, die) * 100, 1) : null,
+        bonus: die && die.section ? heroBonus(s, k, die.value, die.section) : null };
     };
     const all = Object.entries(hs.roster).map(([k, st]) => row(k, st));
     return { cap: HERO_CAP, active: all.filter((x) => x.status === 'active'), gone: all.filter((x) => x.status !== 'active') };
+  }
+
+  // ============================================================================================ generated orders & ops
+  /** A generated order aimed at the player's weakest area: goal = current + 6..12 within 4..8 months. */
+  function generateOrder(s, next, rng) {
+    const stats = s.era === 'III' ? ['gdp', 'trade', 'maritime', 'stability', 'tech'] : ['control', 'logistics', 'diplomacy', 'covert', 'economy'];
+    const weakest = stats.reduce((a, b) => (statOf(s, b) < statOf(s, a) ? b : a));
+    const stat = rng.random() < 0.65 ? weakest : pick(stats, rng);
+    const [title0, brief] = pick(ORDER_TEMPLATES[stat], rng);
+    const title = title0.replace(/\{(zone|city|patron)\}/g, (m, k) => pick(ORDER_PLACES[k], rng));
+    const cur = statOf(s, stat);
+    const target = Math.min(95, Math.round(cur + rng.randint(6, 12)));
+    const months = rng.randint(4, 8);
+    const gain = stat === 'control' ? { control: 3 } : { player: { [stat]: 5 } };
+    const loss = stat === 'control' ? { control: -2, player: { volatility: 2 } } : { player: { [stat]: -3, volatility: 2 } };
+    return { key: `gen-o-${next}`, title, brief, months, goal: [{ stat, gte: target }],
+      reward: { text: `${title}: done. The new plan worked.`, effect: gain },
+      penalty: { text: `${title}: missed. The plan falls apart.`, effect: loss }, generated: true };
+  }
+  function opName(s, rng) {
+    const parts = OP_NAMES[rivalBloc(s)] || OP_NAMES.south;
+    const n = `${pick(parts.first, rng)} ${pick(parts.second, rng)}`;
+    return rivalBloc(s) === 'south' ? `Operation ${n}` : n;
   }
 
   // ============================================================================================ backlog
@@ -1362,7 +1519,7 @@
     }
     for (const [key, st] of Object.entries(p.agenda)) {
       if (st.status !== 'open') continue;
-      const a = (AGENDAS[st.faction] || []).find((x) => x.key === key);
+      const a = agendaDef(st, key);
       if (!a) continue;
       const goals = goalView(s, a.goal);
       add('objective', a.title, st.due, `Reach ${goals.map((g) => `${g.label} ${g.op} ${g.target} (now ${g.now})`).join(' and ')}.`,
@@ -1389,7 +1546,7 @@
       }
     }
     for (const hv of heroView(s).active) {
-      const end = turnOf(...HERO_BY_KEY[hv.key].active[1]);
+      const end = hv.until_turn;
       if (end - t <= 12) add('hero', `${hv.name} leaves soon`, end + 1, `Make use of ${hv.name} (${hv.spec}) while they serve.`, 'Their time in history ends.', { hero: hv.key });
       if (hv.die && hv.die.value === 1) add('hero', `${hv.name} is exposed`, t, 'A natural 1 this month: keep this hero uncommitted to avoid a much higher loss risk.', 'Committed, they may be lost for good.', { hero: hv.key });
     }
@@ -1465,7 +1622,7 @@
   /** The world has left the historical path: an off-road fork was taken, or the structure differs from history. */
   function offPath(s, year) {
     const p = ensurePlan(s);
-    if (Object.values(p.forks).includes('off')) return true;
+    if (Object.values(p.forks).includes('off') || driftOf(s) >= 40) return true;
     if (relActive(s).some(([k, e]) => actorInfo(k).minor && e.side !== naturalSide(s, k))) return true;
     if (s.structure === 'confederation' || s.structure === 'unified_south') return true;
     if (s.structure === 'unified_north' && year < 1975) return true;
@@ -1492,13 +1649,14 @@
   }
 
   // ------------------------------------------------------------------ 1) agenda
+  const agendaDef = (st, key) => st.gen || (AGENDAS[st.faction] || []).find((x) => x.key === key);
   /** End of month t: resolve open objectives, then issue the ones that start next month. Returns narration. */
   function updateAgenda(s, t) {
     const p = ensurePlan(s);
     const out = [];
     for (const [key, st] of Object.entries(p.agenda)) {
       if (st.status !== 'open') continue;
-      const a = (AGENDAS[st.faction] || []).find((x) => x.key === key);
+      const a = agendaDef(st, key);
       if (!a) { st.status = 'failed'; continue; }
       if (goalMet(s, a.goal)) {
         st.status = 'met';
@@ -1516,10 +1674,20 @@
     if (next > LAST_TURN) return out;
     const fk = factionKey(s);
     for (const a of AGENDAS[fk] || []) {
-      if (p.agenda[a.key] || turnOf(a.ym[0], a.ym[1]) !== next || !matchWhen(s, a.when)) continue;
+      if (p.agenda[a.key] || turnOf(a.ym[0], a.ym[1]) + jitter(s, `ag:${a.key}`, -2, 3) !== next || !matchWhen(s, a.when)) continue;
+      if (!histRoll(s, `ag:${a.key}`, 0.8)) { p.agenda[a.key] = { status: 'skipped', faction: fk }; continue; }
       const due = next + a.months - 1;
       p.agenda[a.key] = { status: 'open', faction: fk, opened: next, due };
       out.push(`NEW ORDERS: ${a.title}. ${a.brief} Goal: ${goalText(a.goal)} by ${ymStr(due)}.`);
+    }
+    // Generated orders: more often as history drifts (and the only kind after 1976).
+    const open = Object.values(p.agenda).some((x) => x.status === 'open');
+    const rng = rngFor(s.seed, t, 'gen-order');
+    if (!open && rng.random() < (s.era === 'III' ? 0.05 : 0.015) + 0.10 * driftOf(s) / 100) {
+      const g = generateOrder(s, next, rng);
+      const due = next + g.months - 1;
+      p.agenda[g.key] = { status: 'open', faction: fk, opened: next, due, gen: g };
+      out.push(`NEW ORDERS: ${g.title}. ${g.brief} Goal: ${goalText(g.goal)} by ${ymStr(due)}.`);
     }
     return out;
   }
@@ -1552,11 +1720,12 @@
     const out = [];
     if (t + 1 > LAST_TURN) return out;
     const [year] = turnToYm(t);
-    const adapted = offPath(s, year);
+    const adapted = offPath(s, year) || driftOf(s) >= 30;
     const bloc = rivalBloc(s);
     for (const o of RIVAL_OPS) {
-      const ot = turnOf(o.ym[0], o.ym[1]);
+      const ot = turnOf(o.ym[0], o.ym[1]) + jitter(s, `op:${o.key}`, -1, 2);
       if (p.ops[o.key] || ot <= t || ot - t > o.warn || o.bloc !== bloc || !matchWhen(s, o.when)) continue;
+      if (!histRoll(s, `op:${o.key}`, 0.7)) { p.ops[o.key] = { status: 'skipped', turn: ot }; continue; }
       const counter = adapted ? weakestSection(s) : o.counter;
       p.ops[o.key] = { status: 'warned', turn: ot, counter, adapted, power: o.power + (adapted ? 1 : 0) };
       const adaptNote = adapted && counter !== o.counter
@@ -1565,8 +1734,11 @@
     }
     // Improvised operations once the war has left the historical path (Eras I–II, at war).
     const pending = Object.values(p.ops).some((x) => x.status === 'warned');
-    if (adapted && s.era !== 'III' && WAR_STATUSES.has(s.status) && !pending && t - p.improv_last >= IMPROVISE_EVERY) {
-      const tpl = pick(IMPROVISED_OPS, rng);
+    const every = Math.max(6, Math.round(IMPROVISE_EVERY - 12 * driftOf(s) / 100));
+    const canImprovise = s.era !== 'III' ? WAR_STATUSES.has(s.status) : driftOf(s) >= 45;
+    if ((adapted || driftOf(s) >= 30) && canImprovise && !pending && t - p.improv_last >= every) {
+      const tpl0 = pick(IMPROVISED_OPS.filter((x) => s.era !== 'III' || x.era3), rng);
+      const tpl = { ...tpl0, name: `${tpl0.name}: ${opName(s, rng)}` };
       const ot = t + 3;
       if (ot <= LAST_TURN) {
         const counter = weakestSection(s);
@@ -1620,7 +1792,7 @@
     const objectives = [];
     for (const [key, st] of Object.entries(p.agenda)) {
       if (st.status !== 'open') continue;
-      const a = (AGENDAS[st.faction] || []).find((x) => x.key === key);
+      const a = agendaDef(st, key);
       if (!a) continue;
       objectives.push({ key, title: a.title, brief: a.brief, due: ymStr(st.due), months_left: st.due - t + 1,
         goals: goalView(s, a.goal), reward: a.reward.text, penalty: a.penalty.text });
@@ -1673,9 +1845,9 @@
     const heroSure = new Set();
     const heroNames = Object.fromEntries(SECTIONS.map((k) => [k, []]));
     for (const d of heroDice) {
-      heroPct[d.section] += heroBonus(d.hero, d.value, d.section);
+      heroPct[d.section] += heroBonus(s, d.hero, d.value, d.section);
       if (d.value === 20) heroSure.add(d.section);
-      heroNames[d.section].push(HERO_BY_KEY[d.hero] ? HERO_BY_KEY[d.hero].name : d.hero);
+      heroNames[d.section].push(heroInfo(s, d.hero) ? heroInfo(s, d.hero).name : d.hero);
     }
     const odds = Object.fromEntries(SECTIONS.map((k) => [k, sectionOdds(sectionBase(s, k), alloc[k], heroPct[k])]));
 
@@ -1687,6 +1859,7 @@
       const p = odds[sec].boosted;
       const success = roll < p || heroSure.has(sec);
       const critical = success && roll < p * 0.12;
+      if (critical && odds[sec].pips > 0) ensureDyn(s).trig.crit = sec;
       const fumble = !success && roll > 100 - (100 - p) * 0.15;
       const pips = odds[sec].pips;
       const edge = s.era !== 'III' ? (factionOf(s).edge[sec] || 1) : 1;
@@ -1704,7 +1877,7 @@
 
     // 2b) the rival's planned operation for this month (dice contest against the counter section)
     ensurePlan(s);
-    const planNotes = relMonth(s, year, month, alloc, results);
+    const planNotes = relMonth(s, year, month, alloc, results, rngFor(seed, t, 'rel-incident'));
     const lostBefore = ensurePlan(s).record.lost;
     planNotes.push(...runRivalOps(s, year, alloc, results, rngFor(seed, t, 'op')));
     planNotes.push(...heroRiskMonth(s, results, ensurePlan(s).record.lost - lostBefore, rngFor(seed, t, 'hero-risk')));
@@ -1720,6 +1893,7 @@
     for (const a of ANCHORS) {
       if (a.ym[0] !== year || a.ym[1] !== month) continue;
       if (s.anchors_fired.includes(a.key) || !a.when(s)) continue;
+      if (!CORE_ANCHORS.includes(a.key) && !histRoll(s, `an:${a.key}`, 0.6)) { s.anchors_fired.push(a.key); continue; }
       applyEffects(s, typeof a.effect === 'function' ? a.effect(s) : a.effect);
       s.anchors_fired.push(a.key);
       anchorEvents.push(a.text);
@@ -1738,7 +1912,9 @@
     const transitions = updateStatus(s, year, month, rngFor(seed, t, 'status'));
 
     // 5b) agenda (resolve open objectives, issue the next ones) and rival intel for the coming months
-    planNotes.push(...updateAgenda(s, t), ...planRivalOps(s, t, rngFor(seed, t, 'op-plan')), ...heroRosterMonth(s, t));
+    updateDrift(s, year, month);
+    planNotes.push(...updateAgenda(s, t), ...planRivalOps(s, t, rngFor(seed, t, 'op-plan')),
+      ...heroRosterMonth(s, t, rngFor(seed, t, 'hero-roster')));
 
     // 6) black swan
     let swanRec = null;
@@ -1888,14 +2064,14 @@
     for (const st of Object.values(p.ops)) if (st.status === 'warned' && st.turn === s.turn) need[st.counter] += 35;
     for (const [key, st] of Object.entries(p.agenda)) {
       if (st.status !== 'open') continue;
-      const a = (AGENDAS[st.faction] || []).find((x) => x.key === key);
+      const a = agendaDef(st, key);
       for (const g of a ? goalView(s, a.goal) : []) if (!g.met && g.section) need[g.section] += 25;
     }
     const out = {};
     // Heroes: skip a natural 1 (exposed); otherwise use the specialty when it is needed, else the neediest section.
     for (const d of ensureHeroes(s).dice) {
       if (d.value <= 1) { out[d.die_id] = null; continue; }
-      const spec = HERO_BY_KEY[d.hero] ? HERO_BY_KEY[d.hero].spec : null;
+      const spec = heroInfo(s, d.hero) ? heroInfo(s, d.hero).spec : null;
       let best = SECTIONS[0];
       for (const k of SECTIONS) if (need[k] > need[best]) best = k;
       out[d.die_id] = spec && need[spec] >= need[best] * 0.6 ? spec : best;
@@ -2032,7 +2208,7 @@
         version: SAVE_VERSION, id: counter, created: new Date().toISOString(), state,
         dice: rollPool(state, 0), turns: [], ann: [], last: null, nextAnn: 1,
       };
-      const heroNews = heroRosterMonth(state, -1);
+      const heroNews = heroRosterMonth(state, -1, rngFor(state.seed, 0, 'hero-start'));
       rollHeroDice(state, 0);
       const fx = FACTIONS[state.faction];
       const brief = [
@@ -2233,7 +2409,7 @@
       const sections = sectionView(s).map((sec) => {
         const mine = pool.filter((d) => d.section === sec.key);
         const heroes = ensureHeroes(s).dice.filter((d) => d.section === sec.key);
-        const hb = heroes.reduce((a, d) => a + heroBonus(d.hero, d.value, sec.key), 0);
+        const hb = heroes.reduce((a, d) => a + heroBonus(s, d.hero, d.value, sec.key), 0);
         const o = sectionOdds(sec.base, mine.map((d) => d.value), hb);
         return { ...sec, boosted: o.boosted, pips: o.pips, synergy: o.synergy, capped: o.capped, dice: mine,
           hero_dice: heroes.map((d) => ({ ...d })), hero_bonus: hb, sure: heroes.some((d) => d.value === 20) };
@@ -2249,7 +2425,8 @@
           structure_label: STRUCTURE_LABELS[s.structure] || s.structure, line: s.line,
           settlement: s.flags.settlement, era2_outcome: s.flags.era2_outcome,
           us_intervention: Boolean(s.flags.us_intervention), intensity: r(s.intensity * 100, 1),
-          player_bloc: playerBloc(s), power: r(playerPower(s, year), 2), sovereignty: r(s.sovereignty, 1) },
+          player_bloc: playerBloc(s), power: r(playerPower(s, year), 2), sovereignty: r(s.sovereignty, 1),
+          drift: r(driftOf(s), 1), drift_label: driftLabel(driftOf(s)), drift_rails: DRIFT_RAILS },
         factions: { player: names.player[0], rival: names.rival[0] },
         faction: { key: factionKey(s), origin: s.faction_origin || factionKey(s), name: factionOf(s).name,
           tier: factionOf(s).tier, difficulty: factionOf(s).difficulty, bloc: factionOf(s).bloc, flag: flagNow(s),
@@ -2265,8 +2442,8 @@
         plan: planView(s),
         relations: relView(s),
         heroes: heroView(s),
-        hero_dice: ensureHeroes(s).dice.map((d) => ({ ...d, name: HERO_BY_KEY[d.hero] ? HERO_BY_KEY[d.hero].name : d.hero,
-          spec: HERO_BY_KEY[d.hero] ? HERO_BY_KEY[d.hero].spec : null })),
+        hero_dice: ensureHeroes(s).dice.map((d) => ({ ...d, name: heroInfo(s, d.hero) ? heroInfo(s, d.hero).name : d.hero,
+          spec: heroInfo(s, d.hero) ? heroInfo(s, d.hero).spec : null })),
         backlog: backlogView(s),
       };
     }
@@ -2276,7 +2453,8 @@
     Rng, rngFor, START_YEAR, START_MONTH, END_YEAR, END_MONTH, TOTAL_MONTHS, LAST_TURN, NO_REPEAT_MONTHS,
     turnToYm, ymStr, turnOf, eraOfYear, ERA_INFO, SECTIONS, SECTION_INFO, ODDS_RULES, MIN_DICE, MAX_DICE,
     DEFAULT_DICE, MAX_FAST_SIM_MONTHS, sectionOdds, STATUS_LABELS, STRUCTURE_LABELS, SWANS, ANCHORS,
-    FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, ACTORS, PATRONS, REL_EVENTS, HEROES, heroBonus, effectText,
+    FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, ACTORS, PATRONS, REL_EVENTS, HEROES, NAMES, heroBonus, effectText,
+    histChance, driftLabel,
     relView, planView, factionList, flagNow, initialState, rollPool, sectionBase, control, factions, resolveMonth, advisorAllocation,
     metricsView, grade, browserStorage, memoryStorage, Game, GameError,
   };

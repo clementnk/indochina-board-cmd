@@ -6,7 +6,8 @@
 //   RIVAL_OPS    the rival's historical playbook (intel ahead, a dice contest in the op month);
 //   IMPROVISED_OPS what the rival does instead once the war has left the historical path;
 //   ACTORS/PATRONS/REL_*  relations: other factions and foreign patrons, their scores toward you and history's shifts;
-//   HEROES/HERO_FATES     heroes & influencers who roll a bonus D20 and can be lost.
+//   HEROES/HERO_FATES     historical heroes & influencers (bonus D20, can be lost);
+//   dynamic history       drift rails, name/culture/role pools for generated heroes, order/op/incident templates.
 // Pure data (plus small name functions); 03-engine.js evaluates it deterministically.
 (function (root) {
   'use strict';
@@ -549,9 +550,9 @@
       win: { control: -3 }, lose: { rival: { strength: -5 } } },
     { name: 'Interdiction drive', plan: 'The enemy shifts forces to strangle your supply lines where they are thinnest.',
       win: { player: { logistics: -5 } }, lose: { rival: { logistics: -4 } } },
-    { name: 'Subversion campaign', plan: 'Enemy agents are being infiltrated to exploit unrest behind your lines.',
+    { era3: true, name: 'Subversion campaign', plan: 'Enemy agents are being infiltrated to exploit unrest behind your lines.',
       win: { player: { volatility: 5, covert: -3 } }, lose: { rival: { diplomacy: -3 } } },
-    { name: 'Diplomatic offensive', plan: 'The enemy is lobbying foreign capitals to isolate you.',
+    { era3: true, name: 'Diplomatic offensive', plan: 'The enemy is lobbying foreign capitals to isolate you.',
       win: { player: { diplomacy: -5 } }, lose: { rival: { diplomacy: -4 } } },
   ];
 
@@ -643,8 +644,9 @@
   ];
 
   // ============================================================================================ 5) heroes & influencers
-  // Historical figures (all deceased) and, for 1976+, unnamed archetypes. A hero joins the faction in `for` (or
-  // 'any') when its window opens, up to 3 at a time, and leaves when the window closes. Each month an active hero
+  // Historical figures (all deceased). While history holds, a figure may join the faction in `for` around its
+  // window (shifted per game); as history drifts they become rarer and generated people (see section 6) take over.
+  // Up to 3 serve at once. Each month an active hero
   // rolls a D20 the player can commit to a section like a die: +1% per 2 points, +5% in its specialty (`spec`),
   // a natural 20 cannot fail, a natural 1 gives nothing and exposes the hero. Committed heroes risk being lost
   // (about 1.5%/month in wartime MILITARY/COVERT, +15% on a natural 1; enemy ops that succeed hit one 10% of the time):
@@ -712,19 +714,6 @@
       'DIPLOMACY', 'political', 'A prince who spent two decades trying to keep Laos neutral.'),
     hero('vang_pao', 'Vang Pao', 'Hmong general', 'm', 'local', null, ['royal_lao'], [1960, 1], [1975, 5],
       'MILITARY', 'field', 'Commander of the Hmong forces in the northern mountains.'),
-    // ---------------------------------------------------------------- Era III archetypes (no real persons)
-    hero('economist', 'The reform economist', 'Architect of market reform', 'f', 'local', null, 'any', [1980, 1], [2010, 12],
-      'ECONOMY', 'civil', 'A planner who argues the country out of rationing and into markets.'),
-    hero('journalist', 'The investigative journalist', 'Watchdog of the provinces', 'f', 'local', null, 'any', [1990, 1], [2025, 12],
-      'COVERT', 'civil', 'Exposes corruption and keeps local officials honest, at some risk.'),
-    hero('port_tycoon', 'The port tycoon', 'Builder of container terminals', 'm', 'local', null, 'any', [1995, 1], [2025, 12],
-      'LOGISTICS', 'civil', 'Turns river ports into deep-water container hubs.'),
-    hero('sea_lawyer', 'The maritime-law scholar', 'Voice on the South China Sea', 'm', 'local', null, 'any', [2009, 1], [2025, 12],
-      'DIPLOMACY', 'civil', 'Argues the country\'s maritime claims in courts and conferences.'),
-    hero('returnee', 'The returnee founder', 'Tech founder back from abroad', 'f', 'foreign', 'diaspora', 'any', [2005, 1], [2025, 12],
-      'MILITARY', 'civil', 'Comes home from Silicon Valley to build a software company.'),
-    hero('chip_engineer', 'The foreign chip engineer', 'Semiconductor plant lead', 'm', 'foreign', 'abroad', 'any', [2012, 1], [2025, 12],
-      'MILITARY', 'civil', 'Brings a chip-packaging plant and its know-how.'),
   ];
   /** Fates by hero type when a hero is lost. Phrased neutrally; these are alternate-history outcomes. */
   const HERO_FATES = {
@@ -734,6 +723,132 @@
     civil: ['falls gravely ill', 'leaves the country', 'is silenced and withdraws from public life'],
   };
 
+  // ============================================================================================ 6) dynamic history
+  // Everything above follows history while the campaign stays close to it. The engine keeps a "history drift" meter
+  // (0-100). Under DRIFT_RAILS history plays out as written (dates still shift by a month or two per game); above it,
+  // scripted items happen less often and generated ones take their place: heroes, orders, enemy operations,
+  // diplomatic incidents. All randomness goes through rngFor(seed, turn, salt), so a seed still replays exactly.
+  const DRIFT_RAILS = 15;
+  /** Expected northern share by year in real history (Eras I-II), used to measure drift. */
+  const HIST_SHARE = [[1945, 46], [1947, 44], [1950, 50], [1953, 56], [1954, 60], [1955, 50], [1960, 52], [1965, 54],
+    [1973, 56], [1975, 95]];
+  /** Anchors that always happen (the story's spine); the rest may not, once history drifts. */
+  const CORE_ANCHORS = ['independence', 'prc_founded', 'korean_war', 'stalin_death', 'soviet_collapse', 'asian_crisis'];
+
+  // ---------------------------------------------------------------- generated people
+  const NAMES = {
+    viet: { family: ['Nguyen', 'Tran', 'Le', 'Pham', 'Hoang', 'Phan', 'Vu', 'Dang', 'Bui', 'Do', 'Ho', 'Ngo', 'Duong', 'Ly', 'Trinh', 'Dinh', 'Lam', 'Mai'],
+      mid: { m: ['Van', 'Duc', 'Minh', 'Huu', 'Quoc', 'Thanh', 'Cong', 'Dinh'], f: ['Thi', 'Ngoc', 'Thu', 'Kim', 'Thanh', 'My'] },
+      given: { m: ['Hung', 'Dung', 'Tuan', 'Quang', 'Long', 'Hai', 'Son', 'Khanh', 'Phong', 'Bao', 'Thang', 'Vinh', 'Loc', 'Tai', 'Hieu', 'Nam', 'Trung', 'Cuong'],
+        f: ['Lan', 'Mai', 'Hoa', 'Hanh', 'Thu', 'Hong', 'Linh', 'Ngoc', 'Yen', 'Trang', 'Phuong', 'Nga', 'Huong', 'Diep', 'Xuan', 'Tam', 'Van', 'Cuc'] },
+      order: 'family-first', adj: 'Vietnamese' },
+    lao: { family: ['Phommachanh', 'Sengdara', 'Vongsa', 'Inthavong', 'Keomany', 'Siharath', 'Chanthavong', 'Sisouk', 'Phothisane', 'Luangrath'],
+      given: { m: ['Kham', 'Somphone', 'Bounthavy', 'Sisavath', 'Khamphanh', 'Vilay', 'Thongsay', 'Bounmy', 'Sengphet', 'Oudom'],
+        f: ['Manivanh', 'Souksavanh', 'Chanthala', 'Keo', 'Vanida', 'Phonsavanh', 'Noy', 'Davone', 'Bouakham', 'Sengdeuane'] }, adj: 'Lao' },
+    chinese: { family: ['Wang', 'Li', 'Zhang', 'Liu', 'Chen', 'Yang', 'Zhao', 'Huang', 'Zhou', 'Wu'],
+      given: { m: ['Wei', 'Jun', 'Lei', 'Gang', 'Ming', 'Bo', 'Tao', 'Qiang'], f: ['Hua', 'Lan', 'Mei', 'Ying', 'Fang', 'Xia', 'Jing', 'Yan'] },
+      order: 'family-first', adj: 'Chinese', nation: 'China' },
+    russian: { family: ['Petrov', 'Volkov', 'Sokolov', 'Orlov', 'Kuznetsov', 'Morozov', 'Lebedev', 'Kozlov', 'Novikov', 'Pavlov'],
+      given: { m: ['Sergei', 'Nikolai', 'Pavel', 'Viktor', 'Alexei', 'Yuri', 'Boris', 'Mikhail'], f: ['Olga', 'Tatiana', 'Galina', 'Irina', 'Natalia', 'Vera', 'Lyudmila', 'Nina'] },
+      femaleSuffix: 'a', adj: 'Soviet', nation: 'the Soviet Union' },
+    german: { family: ['Schmidt', 'Fischer', 'Weber', 'Becker', 'Hoffmann', 'Wagner'],
+      given: { m: ['Klaus', 'Werner', 'Dieter', 'Horst', 'Gerhard'], f: ['Ursula', 'Ingrid', 'Renate', 'Helga', 'Monika'] }, adj: 'East German', nation: 'East Germany' },
+    cuban: { family: ['Garcia', 'Rodriguez', 'Perez', 'Fernandez', 'Morales', 'Diaz'],
+      given: { m: ['Jose', 'Luis', 'Raul', 'Manuel', 'Alberto'], f: ['Carmen', 'Rosa', 'Elena', 'Marta', 'Isabel'] }, adj: 'Cuban', nation: 'Cuba' },
+    french: { family: ['Martin', 'Bernard', 'Dubois', 'Laurent', 'Moreau', 'Lefevre', 'Garnier', 'Rousseau', 'Fournier', 'Girard'],
+      given: { m: ['Jean', 'Pierre', 'Michel', 'Henri', 'Louis', 'Andre', 'Jacques', 'Paul'], f: ['Marie', 'Jeanne', 'Claire', 'Simone', 'Odette', 'Helene', 'Colette', 'Yvonne'] },
+      adj: 'French', nation: 'France' },
+    american: { family: ['Miller', 'Harris', 'Clark', 'Lewis', 'Walker', 'Young', 'Hall', 'Wright', 'Carter', 'Mitchell', 'Turner', 'Parker'],
+      given: { m: ['James', 'Robert', 'William', 'Frank', 'Thomas', 'Walter', 'Richard', 'Donald'], f: ['Mary', 'Helen', 'Dorothy', 'Ruth', 'Betty', 'Margaret', 'Joan', 'Carol'] },
+      adj: 'American', nation: 'the United States' },
+    australian: { family: ['Kelly', 'Murphy', 'Campbell', 'Stewart', 'Robertson', 'Thompson'],
+      given: { m: ['Ian', 'Graham', 'Neil', 'Bruce', 'Colin'], f: ['Judith', 'Gwen', 'Shirley', 'Elaine', 'Robyn'] }, adj: 'Australian', nation: 'Australia' },
+    korean: { family: ['Kim', 'Park', 'Lee', 'Choi', 'Jung', 'Kang'],
+      given: { m: ['Min-ho', 'Jae-won', 'Sung-min', 'Dong-hyun', 'Tae-woo'], f: ['Ji-yeon', 'Soo-jin', 'Hye-won', 'Eun-ji', 'Min-ji'] },
+      order: 'family-first', adj: 'Korean', nation: 'South Korea' },
+    japanese: { family: ['Sato', 'Suzuki', 'Tanaka', 'Watanabe', 'Ito', 'Nakamura'],
+      given: { m: ['Hiroshi', 'Kenji', 'Takashi', 'Daisuke', 'Satoshi'], f: ['Yuki', 'Akiko', 'Naomi', 'Emi', 'Haruka'] }, adj: 'Japanese', nation: 'Japan' },
+  };
+  /** Which cultures a generated hero may come from: local by faction, foreign by bloc and era. */
+  const CULTURES = {
+    local: { viet_minh: 'viet', nlf: 'viet', state_of_vietnam: 'viet', french_union: 'viet', cao_dai: 'viet', hoa_hao: 'viet',
+      pathet_lao: 'lao', royal_lao: 'lao' },
+    foreign: {
+      'north:I': ['chinese', 'russian', 'french'], 'north:II': ['russian', 'chinese', 'german', 'cuban', 'australian'],
+      'south:I': ['french', 'american'], 'south:II': ['american', 'australian', 'korean', 'french'],
+      'north:III': ['japanese', 'korean', 'russian', 'french', 'american'], 'south:III': ['japanese', 'korean', 'american', 'french'],
+    },
+    actor: { viet_minh: 'viet', nlf: 'viet', state_of_vietnam: 'viet', french_union: 'french', cao_dai: 'viet', hoa_hao: 'viet',
+      pathet_lao: 'lao', royal_lao: 'lao', moscow: 'russian', beijing: 'chinese', washington: 'american', paris: 'french' },
+  };
+  /** Roles by era group and section: [role, type]; `foreign` lists are for foreign-born heroes. */
+  const ROLES = {
+    war: {
+      MILITARY: { local: [['Regiment commander', 'field'], ['Sapper captain', 'field'], ['Militia leader', 'field'], ['Artillery officer', 'field'], ['Mountain guide', 'field']],
+        foreign: [['Military adviser', 'field'], ['Volunteer pilot', 'field'], ['Liaison officer', 'field']] },
+      LOGISTICS: { local: [['Trail engineer', 'field'], ['Convoy organizer', 'field'], ['Quartermaster', 'civil'], ['River pilot', 'field'], ['Bridge builder', 'civil']],
+        foreign: [['Supply attache', 'civil'], ['Railway engineer', 'civil']] },
+      DIPLOMACY: { local: [['Envoy', 'political'], ['Radio broadcaster', 'civil'], ['Student leader', 'political'], ['Delegate abroad', 'political'], ['Poet of the resistance', 'civil']],
+        foreign: [['War correspondent', 'civil'], ['Sympathetic diplomat', 'political'], ['Photographer', 'civil']] },
+      COVERT: { local: [['Intelligence cadre', 'covert'], ['Spymaster', 'covert'], ['Codebreaker', 'covert'], ['Double agent', 'covert'], ['Courier', 'covert']],
+        foreign: [['Station chief', 'covert'], ['Signals expert', 'covert']] },
+      ECONOMY: { local: [['Agronomist', 'civil'], ['Field doctor', 'civil'], ['Rice merchant', 'civil'], ['Village organizer', 'political'], ['Treasurer', 'political']],
+        foreign: [['Volunteer doctor', 'civil'], ['Aid administrator', 'civil']] },
+    },
+    III: {
+      MILITARY: { local: [['Tech founder', 'civil'], ['Infrastructure minister', 'political'], ['Defense engineer', 'civil']],
+        foreign: [['Chip-plant manager', 'civil'], ['Returnee engineer', 'civil']] },
+      LOGISTICS: { local: [['Port director', 'civil'], ['Trade negotiator', 'political'], ['Logistics tycoon', 'civil']],
+        foreign: [['Shipping executive', 'civil'], ['Investment envoy', 'political']] },
+      DIPLOMACY: { local: [['Foreign minister', 'political'], ['Maritime-law scholar', 'civil'], ['ASEAN delegate', 'political']],
+        foreign: [['Friendly ambassador', 'political'], ['Think-tank analyst', 'civil']] },
+      COVERT: { local: [['Investigative journalist', 'civil'], ['Anti-corruption inspector', 'political'], ['Security chief', 'covert']],
+        foreign: [['Cyber-security consultant', 'civil']] },
+      ECONOMY: { local: [['Reform economist', 'civil'], ['Central banker', 'political'], ['Factory founder', 'civil']],
+        foreign: [['Development banker', 'civil'], ['Foreign investor', 'civil']] },
+    },
+  };
+  const SPEC_PHRASE = {
+    war: { MILITARY: 'daring field command', LOGISTICS: 'keeping supplies moving under fire', DIPLOMACY: 'winning friends abroad',
+      COVERT: 'reading the enemy\'s mind', ECONOMY: 'keeping people fed and paid' },
+    III: { MILITARY: 'building new industries', LOGISTICS: 'opening trade routes', DIPLOMACY: 'steady diplomacy at sea and abroad',
+      COVERT: 'exposing corruption', ECONOMY: 'growth that reaches the villages' },
+  };
+  const HERO_EXITS = {
+    field: ['is promoted to a staff post far from the front', 'retires, worn out by years of war', 'is reassigned to another front'],
+    covert: ['goes to ground and is never heard from again', 'is quietly pulled out', 'retires to a cover job'],
+    political: ['is moved aside in a reshuffle', 'retires from public life', 'is sent abroad as an ambassador'],
+    civil: ['retires', 'emigrates for a quieter life', 'returns home to their family'],
+  };
+
+  // ---------------------------------------------------------------- generated orders, operations, incidents
+  /** Order templates per stat: titles use {zone}/{city}/{patron}; goal = current + 6..12 within 4..8 months. */
+  const ORDER_TEMPLATES = {
+    control: [['Retake {zone}', 'The front has moved; push it back.'], ['Hold the line in {zone}', 'Do not give up another district.']],
+    logistics: [['Reopen the roads to {city}', 'Supply has collapsed; get the convoys moving.'], ['Stockpile for the dry season', 'Fill the depots before the next offensive.']],
+    diplomacy: [['Win recognition from {patron}', 'A new government is weighing its options.'], ['Send a delegation abroad', 'Make your case before the world.']],
+    covert: [['Root out the spy ring in {city}', 'Enemy agents are reading your mail.'], ['Plant agents in {zone}', 'You need eyes behind the lines.']],
+    economy: [['Bring in the harvest in {zone}', 'Hunger is the enemy\'s best ally.'], ['Stabilize the currency', 'Prices double every season.']],
+    gdp: [['Hit the growth target', 'The plan promised growth; deliver it.']], trade: [['Sign a trade deal with {patron}', 'A new market is opening.']],
+    maritime: [['Patrol the Spratlys', 'Foreign ships are testing the claim lines.']], stability: [['Calm the protests in {city}', 'Land disputes have turned into street protests.']],
+    tech: [['Open a chip plant near {city}', 'An investor wants a site in six months.']],
+  };
+  const ORDER_PLACES = { zone: ['the Red River Delta', 'Thanh Hoa', 'Quang Tri', 'the Central Highlands', 'the Mekong Delta', 'the Viet Bac'],
+    city: ['Hanoi', 'Hue', 'Da Nang', 'Saigon', 'Haiphong', 'Can Tho'], patron: ['New Delhi', 'Stockholm', 'Jakarta', 'Tokyo', 'Canberra', 'Ottawa'] };
+  /** Name parts for generated enemy operations. */
+  const OP_NAMES = {
+    south: { first: ['Iron', 'Silver', 'Thunder', 'Jade', 'Monsoon', 'Eagle', 'Steel', 'Lotus', 'Typhoon', 'Swift'], second: ['Hammer', 'Arrow', 'Sweep', 'Gate', 'Lance', 'Tide', 'Anvil', 'Shield'] },
+    north: { first: ['Dry-season', 'Winter-Spring', 'Highland', 'Delta', 'Border', 'Coastal', 'Route 9', 'Red River'], second: ['Offensive', 'Campaign', 'Strike', 'Uprising'] },
+    regional: { first: ['Blue', 'Golden', 'Harmony', 'Ocean', 'Pearl'], second: ['Patrol', 'Survey', 'Initiative', 'Exercise'] },
+  };
+  /** Random diplomatic incidents (more frequent as history drifts). [text, delta range]. */
+  const REL_INCIDENTS = [
+    ['A border incident sours relations with {actor}.', -12, -5], ['A trade mission warms relations with {actor}.', 4, 10],
+    ['A scandal involving envoys of {actor} makes headlines.', -10, -4], ['{Actor} sends a goodwill delegation.', 4, 9],
+    ['A refugee dispute strains ties with {actor}.', -9, -3], ['A secret meeting with {actor} goes well.', 5, 12],
+  ];
+
   BC.factions = { FACTIONS, DEFAULT_FACTION, AGENDAS, FORKS, RIVAL_OPS, IMPROVISED_OPS, ACTORS, PATRONS, REL_START,
-    REL_ERA3, REL_EVENTS, HEROES, HERO_FATES };
+    REL_ERA3, REL_EVENTS, HEROES, HERO_FATES, DRIFT_RAILS, HIST_SHARE, CORE_ANCHORS, NAMES, CULTURES, ROLES, SPEC_PHRASE,
+    HERO_EXITS, ORDER_TEMPLATES, ORDER_PLACES, OP_NAMES, REL_INCIDENTS };
 })(typeof window !== 'undefined' ? window : globalThis);

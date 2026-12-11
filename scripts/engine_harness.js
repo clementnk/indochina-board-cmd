@@ -113,8 +113,9 @@ for (const side of ['north', 'south']) {
       const inRange = hist.every((h) => Object.values(h.metrics).every((x) => x >= 0 && x <= 100));
       let refused = false;
       try { g.endTurn(); } catch (e) { refused = e instanceof E.GameError; }
-      const totalAnn = g.save.ann.filter((a) => a.turn >= 0).length;
-      const templated = g.save.ann.filter((a) => a.turn >= 0 && a.template_id).length;
+      // INTEL dispatches (orders, intel, incidents, hero news) are plain engine narration by design: not counted.
+      const totalAnn = g.save.ann.filter((a) => a.turn >= 0 && a.kind !== 'INTEL').length;
+      const templated = g.save.ann.filter((a) => a.turn >= 0 && a.kind !== 'INTEL' && a.template_id).length;
       out.campaigns.push({
         side, strategy, seed, ms: Date.now() - started, ym: v.clock.ym, finished: v.game.finished, final: v.game.final,
         structure: v.status.structure, eras: [...eras].sort(), months: counts.length,
@@ -410,9 +411,10 @@ for (const side of ['north', 'south']) {
     try { g.assign('T999-H-nobody', 'MILITARY'); } catch (e) { unknown = e instanceof E.GameError; }
     H.unknownRejected = unknown;
   }
-  // Across campaigns: heroes join, retire at the end of their window, and some are lost; Era III archetypes appear.
+  // Across campaigns: historical and generated heroes join, retire, and some are lost.
   {
-    let joined = 0, lost = 0, retired = 0, archetypes = 0, maxActive = 0, women = 0, foreign = 0;
+    let joined = 0, lost = 0, retired = 0, generated = 0, historical = 0, maxActive = 0, women = 0, foreign = 0;
+    const cultures = new Set(), roles = new Set();
     const fates = new Set();
     for (const f of E.factionList()) {
       const g = new E.Game(E.memoryStorage());
@@ -426,12 +428,14 @@ for (const side of ['north', 'south']) {
         joined += 1;
         if (h.status === 'lost') { lost += 1; fates.add(h.fate); }
         if (h.status === 'retired') retired += 1;
-        if (/^The /.test(h.name)) archetypes += 1;
+        if (h.kind === 'rising') { generated += 1; roles.add(h.role); cultures.add(h.origin === 'foreign' ? h.nation : 'local'); }
+        else historical += 1;
         if (h.gender === 'f') women += 1;
         if (h.origin === 'foreign') foreign += 1;
       }
     }
-    H.campaigns = { joined, lost, retired, archetypes, maxActive, women, foreign, fates: fates.size };
+    H.campaigns = { joined, lost, retired, generated, historical, maxActive, women, foreign, fates: fates.size,
+      cultures: cultures.size, roles: roles.size };
   }
   // Roster data: every hero has a known section, gender, origin, faction list and a window inside the campaign.
   H.roster = { count: E.HEROES.length, bad: E.HEROES.filter((h) => !E.SECTIONS.includes(h.spec) || !['f', 'm'].includes(h.gender)
@@ -447,6 +451,37 @@ for (const side of ['north', 'south']) {
     const lea = bl.find((x) => x.kind === 'enemy_op' && x.title === 'Operation Lea');
     H.backlog = { n: bl.length, lea: lea ? { months: lea.months, section: lea.section, fail: lea.fail } : null,
       sorted: bl.every((x, i) => i === 0 || bl[i - 1].months <= x.months), kinds: [...new Set(bl.map((x) => x.kind))] };
+  }
+  // Dynamic history: drift stays low on the rails, rises when the world leaves history, and scripted items fade.
+  {
+    const rails = new E.Game(E.memoryStorage());
+    rails.newGame({ seed: 61, faction: 'viet_minh' });
+    playTo(rails, 1949, 1);
+    const g = new E.Game(E.memoryStorage());
+    g.newGame({ seed: 61, faction: 'viet_minh' });
+    playTo(g, 1951, 1);
+    const s = g.save.state;
+    for (let i = 0; i < 36; i++) { s.structure = 'unified_south'; s.north_share = 10; g.fastSim(1, 'hold'); }
+    const rosterA = new E.Game(E.memoryStorage()).newGame({ seed: 101, faction: 'nlf' });
+    const rosterB = new E.Game(E.memoryStorage()).newGame({ seed: 202, faction: 'nlf' });
+    let gens = [], orders = 0, incidents = 0, improvised = 0;
+    for (const seed of [7, 8]) {
+      const c = new E.Game(E.memoryStorage());
+      c.newGame({ seed, faction: 'state_of_vietnam' });
+      while (!c.save.state.finished) c.fastSim(120, 'advisor');
+      const hv = c.view().heroes;
+      gens = gens.concat(hv.active.concat(hv.gone).filter((h) => h.kind === 'rising'));
+      orders += Object.values(c.save.state.plan.agenda).filter((a) => a.gen).length;
+      incidents += c.save.ann.filter((a) => /RELATIONS: (A border|A trade|A scandal|.* sends a goodwill|A refugee|A secret)/.test(a.text)).length;
+      improvised += Object.values(c.save.state.plan.ops).filter((o) => o.improvised).length;
+    }
+    const vietNames = gens.filter((h) => h.origin === 'local').every((h) => h.name.split(' ').length === 3);
+    H.dynamic = { railsDrift: rails.save.state.drift, offDrift: g.save.state.drift,
+      chances: [E.histChance({ drift: 0 }), E.histChance({ drift: 100 })],
+      rosterDiffers: JSON.stringify(rosterA.heroes.active.map((h) => h.name)) !== JSON.stringify(rosterB.heroes.active.map((h) => h.name)),
+      startHeroes: [rosterA.heroes.active.length, rosterB.heroes.active.length], generated: gens.length,
+      genders: [...new Set(gens.map((h) => h.gender))].sort(), vietNames, orders, incidents, improvised,
+      label: g.view().status.drift_label };
   }
   out.heroes = H;
 }

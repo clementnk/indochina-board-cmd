@@ -172,18 +172,30 @@ data/                         local leftovers only (git-ignored)
 
 ## Heroes & influencers
 
-* Data: `HEROES` in `02-factions.js`. Each entry has:
+* **Who serves is dynamic** (see *History drift*). `heroRosterMonth(s, t, rng)` runs at the end of each month (turn −1
+  for NEW GAME).
+  * **Departures:** heroes past `until` leave. Historical heroes leave at their window's end, ±18 months per game;
+    generated heroes leave after a career of 30–180 months, with an exit from `HERO_EXITS`.
+  * **Arrivals:** up to one per month (two at start).
+    * A historical figure whose window, shifted −6/+12 months, is open joins with chance 0.3 × `histChance` (0.6 at
+      start).
+    * Otherwise `generateHero` makes a new person with chance 0.03 (0.08 in Era III) + 0.12 × drift/100, plus 0.12
+      after a critical success (spec = that section) and 0.35 after a faction is won over (its culture).
+  * Every game starts with at least one hero.
+* **Generated hero:** culture from `CULTURES` (local by faction, foreign by bloc and era, or the won-over actor's).
+  The name comes from `NAMES` (Vietnamese names are family + middle + given; Russian surnames take the feminine
+  form), the sex is 42% female, the role and type come from `ROLES[era][spec][local|foreign]`, and the bio is built
+  from `SPEC_PHRASE`. It is stored in the roster entry as `gen` and read through `heroInfo(s, key)`; never index
+  `HERO_BY_KEY` directly.
+* Historical data: `HEROES` in `02-factions.js`. Each entry has:
   * `for`: faction keys, or `'any'`;
   * `active`: a `[from, to]` window;
   * `spec`: the specialty section;
   * `type`: field, covert, political or civil, which picks the fates in `HERO_FATES`;
   * `gender`, `origin` and `nation`.
-* Historical figures are all deceased. Era III entries are unnamed archetypes, so no living person can be "killed".
-  Keep it that way.
-* State: `state.heroes = {roster: {key: {status: active|lost|retired, joined, left, fate}}, dice: [...]}`. At most
-  `HERO_CAP` (3) are active.
-  * `heroRosterMonth` retires heroes whose window closed and admits new ones at the end of each month (and at
-    turn −1 for NEW GAME).
+* Historical figures are all deceased; generated people are fictional. Keep it that way: no living persons.
+* State: `state.heroes = {roster: {key: {status: active|lost|retired, joined, until, left, fate, gen?}}, dice: [...]}`.
+  At most `HERO_CAP` (3) are active.
   * `rollHeroDice` gives each active hero a D20 (`T{turn}-H-{key}`) through `rngFor(seed, turn, 'hero:key')`.
 * Hero dice live outside the d6 pool. `assign`, `clear`, `setAllocation` and the advisor accept them.
 * **Odds:** `sectionOdds(base, values, heroBonusPct)` adds `heroBonus` = floor(v/2), +5 in the specialty, 0 on a
@@ -191,6 +203,34 @@ data/                         local leftovers only (git-ignored)
 * **Risk** (`heroRisk`): committed = 0.002 + 0.01 × intensity, +0.006 in MILITARY/COVERT, +0.15 on a natural 1,
   ×0.6 for civil heroes; in reserve = 0.001. A fumble in the hero's section adds +0.03. A successful enemy op hits a
   random hero 10% of the time.
+
+## History drift (dynamic history)
+
+* `state.drift` (0–100) is updated each month by `updateDrift`: an 8% step toward a target.
+  * **The target:** +35 if the structure differs from history's (colonial → partition from 1954-07 → unified_north
+    from 1975-04); +15 for a partition line other than 17; +12 per off-road fork; +8 per minor faction switched
+    sides; +3 per historical hero lost.
+  * **Eras I–II** also add (|north_share − `HIST_SHARE`(year)| − 8) × 0.8.
+  * **Era III** adds Σ weight × |score − hist| / 4, capped at 30.
+  * Labels come from `driftLabel`.
+* `DRIFT_RAILS` = 15. `histChance(s, k)` is 1 below the rails and falls to ≥ 0.1 at drift 100.
+  * `histRoll(s, key, k)` decides once per scripted item (stored in `state.dyn.roll`).
+  * `jitter(s, key, lo, hi)` gives a fixed per-game date shift (`state.dyn.jit`).
+* **Scripted items:**
+  * agendas: shift −2/+3 months, k 0.8, skipped ones get `status: 'skipped'`;
+  * rival ops: shift −1/+2, k 0.7;
+  * `REL_EVENTS`: k 0.6;
+  * anchors outside `CORE_ANCHORS`: k 0.6;
+  * historical heroes: k 0.9.
+* **Generated items:**
+  * orders (`generateOrder` from `ORDER_TEMPLATES`, aimed at the weakest stat): chance 0.015 (0.05 in Era III) +
+    0.10 × drift/100 when no order is open;
+  * improvised ops: every max(6, 18 − 12 × drift/100) months, named by `opName`; allowed in Era III above drift 45,
+    and adapted rival play from drift 30;
+  * relation incidents (`REL_INCIDENTS`): 0.03 + 0.08 × drift/100 a month.
+* The pull of history on relations weakens: drift factor × (1 − 0.6 × drift/100). `offPath` is also true from
+  drift 40.
+* Old saves get `state.dyn` / `drift` through `ensureDyn`.
 
 ## Backlog & news (UI)
 
